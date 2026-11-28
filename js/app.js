@@ -1,0 +1,855 @@
+/* 2026 Dubai Safety Officer Working Guide - application logic (vanilla JS, no dependencies) */
+(function () {
+  "use strict";
+
+  var D = window.HSE_DATA;
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  var view = $("#view");
+
+  /* ---------- Storage helpers (safe when storage is blocked) ---------- */
+  var store = {
+    get: function (k, d) {
+      try { var v = localStorage.getItem("hse." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; }
+    },
+    set: function (k, v) {
+      try { localStorage.setItem("hse." + k, JSON.stringify(v)); return true; } catch (e) { toast("Could not save on this device", true); return false; }
+    },
+    del: function (k) { try { localStorage.removeItem("hse." + k); } catch (e) {} }
+  };
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function today() { return new Date().toISOString().slice(0, 10); }
+  function nowStamp() {
+    var d = new Date();
+    return d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  /* ---------- Toast ---------- */
+  var toastTimer;
+  function toast(msg, isError) {
+    var t = $("#toast");
+    t.textContent = msg;
+    t.className = "toast" + (isError ? " error" : "");
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 2600);
+  }
+
+  /* ---------- Modal ---------- */
+  var lastFocus = null;
+  function openModal(html, onReady) {
+    lastFocus = document.activeElement;
+    var root = $("#modal-root");
+    root.innerHTML = '<div class="modal-back" id="modal-back"><div class="modal" role="dialog" aria-modal="true" tabindex="-1">' + html + "</div></div>";
+    var m = $(".modal", root);
+    m.focus();
+    $("#modal-back").addEventListener("click", function (e) { if (e.target.id === "modal-back") closeModal(); });
+    $$("[data-close]", root).forEach(function (b) { b.addEventListener("click", closeModal); });
+    document.addEventListener("keydown", escClose);
+    if (onReady) onReady(m);
+  }
+  function escClose(e) { if (e.key === "Escape") closeModal(); }
+  function closeModal() {
+    $("#modal-root").innerHTML = "";
+    document.removeEventListener("keydown", escClose);
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
+  /* ---------- Theme ---------- */
+  var THEMES = ["system", "light", "dark"];
+  var THEME_ICON = { system: "Auto", light: "Light", dark: "Dark" };
+  function getTheme() {
+    try { var t = localStorage.getItem("hse.theme"); return THEMES.indexOf(t) !== -1 ? t : "system"; } catch (e) { return "system"; }
+  }
+  function setTheme(t) { try { localStorage.setItem("hse.theme", t); } catch (e) {} }
+  function applyTheme(t) {
+    document.documentElement.setAttribute("data-theme", t);
+    var dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    $("#theme-color").setAttribute("content", dark ? "#121821" : "#f6f3ee");
+    var label = "Theme: " + t + ". Tap to change.";
+    ["#theme-btn", "#side-theme"].forEach(function (s) {
+      var b = $(s); if (!b) return;
+      b.setAttribute("aria-label", label);
+      b.textContent = s === "#side-theme" ? "Theme: " + THEME_ICON[t] : THEME_ICON[t];
+    });
+  }
+  function cycleTheme() {
+    var cur = getTheme();
+    var next = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
+    setTheme(next);
+    applyTheme(next);
+    toast("Theme: " + next);
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia("(prefers-color-scheme: dark)");
+    var onMq = function () { if (getTheme() === "system") applyTheme("system"); };
+    if (mq.addEventListener) mq.addEventListener("change", onMq); else if (mq.addListener) mq.addListener(onMq);
+  }
+
+  /* ---------- Navigation ---------- */
+  var NAV = [
+    { id: "home", label: "Home", icon: "⌂", bottom: true },
+    { id: "regs", label: "Rules", icon: "⚖", bottom: true },
+    { id: "checklists", label: "Checks", icon: "☑", bottom: true },
+    { id: "tools", label: "Tools", icon: "⚒", bottom: true },
+    { id: "more", label: "More", icon: "☰", bottom: true },
+    { id: "ptw", label: "Permit-to-Work", icon: "✍", bottom: false, group: "more" },
+    { id: "tbt", label: "Toolbox Talks", icon: "🗣", bottom: false, group: "more" },
+    { id: "incident", label: "Incidents", icon: "⚠", bottom: false, group: "more" },
+    { id: "ppe", label: "PPE & Signs", icon: "⛑", bottom: false, group: "more" },
+    { id: "saved", label: "Saved", icon: "★", bottom: false, group: "more" },
+    { id: "settings", label: "Settings", icon: "⚙", bottom: false, group: "more" }
+  ];
+  var TITLES = {
+    home: "Home", regs: "Regulations", checklists: "HSE Checklists", tools: "Field Tools", more: "More", ptw: "Permit-to-Work",
+    tbt: "Toolbox Talks", incident: "Incidents", ppe: "PPE & Signage", saved: "Saved Items", settings: "Settings", search: "Search"
+  };
+
+  function navHtml(items, cls, activeTop) {
+    return items.map(function (n) {
+      var cur = n.id === activeTop ? ' aria-current="page"' : "";
+      return '<a class="nav-link ' + cls + '" href="#/' + n.id + '"' + cur + '><span class="ico" aria-hidden="true">' + n.icon + "</span><span>" + esc(n.label) + "</span></a>";
+    }).join("");
+  }
+  function renderNav(route) {
+    var activeBottom = route;
+    var n = NAV.filter(function (x) { return x.id === route; })[0];
+    if (n && n.group === "more") activeBottom = "more";
+    $("#bottom-nav").innerHTML = navHtml(NAV.filter(function (x) { return x.bottom; }), "", activeBottom);
+    $("#side-nav").innerHTML = navHtml(NAV.filter(function (x) { return x.id !== "more"; }), "", route);
+  }
+
+  /* ---------- Bookmarks ---------- */
+  function getMarks() { return store.get("marks", []); }
+  function isMarked(key) { return getMarks().indexOf(key) !== -1; }
+  function toggleMark(key) {
+    var m = getMarks(), i = m.indexOf(key);
+    if (i === -1) { m.push(key); toast("Saved to bookmarks"); } else { m.splice(i, 1); toast("Removed from bookmarks"); }
+    store.set("marks", m);
+  }
+  function markBtn(key) {
+    var on = isMarked(key);
+    return '<button type="button" class="btn btn-sm no-print" data-mark="' + esc(key) + '" aria-pressed="' + on + '">' + (on ? "★ Saved" : "☆ Save") + "</button>";
+  }
+
+  /* ---------- Content index (search + bookmarks) ---------- */
+  function buildIndex() {
+    var idx = [];
+    D.regulatory.forEach(function (r) { idx.push({ key: "regs/" + r.id, type: "Rules", title: r.title, text: r.summary + " " + r.points.join(" ") }); });
+    D.checklists.forEach(function (c) { idx.push({ key: "checklists/" + c.id, type: "Checklist", title: c.title + " (" + c.freq + ")", text: c.items.join(" ") }); });
+    D.ptw.forEach(function (p) { idx.push({ key: "ptw/" + p.id, type: "Permit", title: p.title, text: p.controls.concat(p.verify, p.stop).join(" ") }); });
+    D.tbt.forEach(function (t) { idx.push({ key: "tbt/" + t.id, type: "Talk", title: t.title, text: t.points.join(" ") }); });
+    D.emergency.forEach(function (e) { idx.push({ key: "home", type: "Emergency", title: e.name + " " + e.number, text: e.note }); });
+    idx.push({ key: "tools/risk", type: "Tool", title: "5x5 Risk Matrix (HIRA)", text: "likelihood severity risk score control" });
+    idx.push({ key: "tools/heat", type: "Tool", title: "Heat Stress / Hydration Advisory", text: "temperature humidity heat index flag water midday" });
+    idx.push({ key: "tools/ladder", type: "Tool", title: "Ladder 4:1 & Crane Wind Quick Reference", text: "ladder angle ratio crane wind speed" });
+    idx.push({ key: "incident", type: "Incident", title: "Incident reporting & 5-Whys", text: D.incident.immediate.join(" ") });
+    idx.push({ key: "ppe", type: "PPE", title: "PPE & Signage", text: D.ppe.mandatory.concat(D.ppe.task).map(function (p) { return p.name + " " + p.std; }).join(" ") });
+    return idx;
+  }
+  var INDEX = buildIndex();
+  function titleForKey(key) {
+    var f = INDEX.filter(function (i) { return i.key === key; })[0];
+    return f ? f.title : key;
+  }
+
+  /* ---------- Views ---------- */
+  var views = {};
+
+  function pageHead(title, sub) {
+    return '<div class="page-head"><h1>' + esc(title) + "</h1>" + (sub ? "<p>" + esc(sub) + "</p>" : "") + "</div>";
+  }
+
+  /* Readiness: share of today's daily checklists completed */
+  function dailyChecklists() { return D.checklists.filter(function (c) { return c.freq === "Daily"; }); }
+  function checkState(c, dateKey) {
+    var all = store.get("checks", {});
+    var k = c.id + "|" + (c.freq === "Daily" ? dateKey : c.freq === "Weekly" ? weekKey(dateKey) : dateKey.slice(0, 7));
+    return { key: k, done: (all[k] || []) };
+  }
+  function weekKey(d) {
+    var dt = new Date(d + "T00:00:00");
+    var day = (dt.getDay() + 6) % 7;
+    dt.setDate(dt.getDate() - day);
+    return dt.toISOString().slice(0, 10);
+  }
+  function readiness() {
+    var list = dailyChecklists(), total = 0, done = 0, d = today();
+    list.forEach(function (c) { total += c.items.length; done += checkState(c, d).done.length; });
+    return { pct: total ? Math.round((done / total) * 100) : 0, done: done, total: total };
+  }
+
+  views.home = function () {
+    var r = readiness();
+    var status = r.pct >= 90 ? ["success", "✔ Ready", "Daily checks nearly complete."] :
+      r.pct >= 40 ? ["warning", "◔ In progress", "Finish today's daily checklists."] :
+        ["danger", "✖ Not started", "Daily checks have not been completed yet."];
+    var marks = getMarks();
+    var firstRun = !store.get("onboarded", false);
+    var h = '<section class="hero"><h1>2026 Dubai Safety Officer Working Guide</h1>' +
+      "<p>Fast, offline field reference for HSE on Dubai sites.</p>" +
+      '<div class="search-wrap"><span class="ico" aria-hidden="true">🔍</span>' +
+      '<form id="home-search" role="search"><label for="q" class="visually-hidden">Search all guides</label>' +
+      '<input id="q" type="search" placeholder="Search guides, permits, checklists&hellip;" autocomplete="off"></form></div></section>';
+
+    if (firstRun) {
+      h += '<div class="callout tip" id="onboard"><div><strong>Quick tip</strong>Emergency numbers are always at the top. Tick checklists daily to track readiness. Everything works offline and is saved on this device.</div>' +
+        '<button type="button" class="btn btn-sm" id="onboard-ok">Got it</button></div>';
+    }
+
+    h += '<div class="section-title"><h2>Emergency numbers</h2></div><div class="sos-grid">' +
+      D.emergency.map(function (e) {
+        return '<a class="sos-tile tone-' + e.tone + '" href="tel:' + esc(e.number) + '" aria-label="Call ' + esc(e.name) + " " + esc(e.number) + '">' +
+          '<span class="n">' + esc(e.number) + '</span><span class="t">' + esc(e.name) + '</span><span class="d">' + esc(e.note) + "</span></a>";
+      }).join("") + "</div>";
+
+    h += '<div class="section-title"><h2>Daily safety readiness</h2></div><div class="card"><div class="readiness">' +
+      '<div class="ring" style="--p:' + r.pct + '" role="img" aria-label="' + r.pct + ' percent complete"><span>' + r.pct + "%</span></div>" +
+      '<div><span class="badge ' + status[0] + '">' + status[1] + "</span><p class=\"small muted\" style=\"margin:8px 0 0\">" + status[2] + " " + r.done + " of " + r.total + " items done today.</p>" +
+      '<a class="btn btn-sm btn-primary" href="#/checklists">Open checklists</a></div></div></div>';
+
+    h += '<div class="section-title"><h2>Midday break</h2></div>' + middayCard();
+
+    h += '<div class="section-title"><h2>Quick access</h2></div><div class="grid grid-3">' +
+      [["tools/risk", "⚒ Risk matrix", "Score likelihood x severity"],
+       ["tools/heat", "☀ Heat advisory", "Flag & hydration guidance"],
+       ["ptw", "✍ Permit-to-Work", "Controls & stop-work triggers"],
+       ["tbt", "🗣 Toolbox talks", "5-minute talks"],
+       ["incident", "⚠ Incident workflow", "Report & investigate"],
+       ["ppe", "⛑ PPE & signs", "Standards & colour codes"]].map(function (q) {
+        return '<a class="card card-link" href="#/' + q[0] + '"><h3>' + q[1] + '</h3><p class="small muted" style="margin:0">' + q[2] + "</p></a>";
+      }).join("") + "</div>";
+
+    h += '<div class="section-title"><h2>Bookmarks</h2></div>';
+    if (!marks.length) {
+      h += '<div class="empty">No bookmarks yet. Tap "Save" on any guide to keep it here.</div>';
+    } else {
+      h += '<div class="card list-card">' + marks.map(function (k) {
+        return '<a class="row-link" href="#/' + esc(k) + '"><span class="grow">' + esc(titleForKey(k)) + '</span><span class="chev" aria-hidden="true">›</span></a>';
+      }).join("") + "</div>";
+    }
+    return h;
+  };
+
+  function middayState() {
+    var d = new Date(), y = d.getFullYear();
+    var start = new Date(y, 5, 15), end = new Date(y, 8, 15, 23, 59, 59);
+    var inSeason = d >= start && d <= end;
+    var next = d > end ? new Date(y + 1, 5, 15) : start;
+    return { inSeason: inSeason, nextYear: next.getFullYear() };
+  }
+  function middayCard() {
+    var s = middayState();
+    var msg = s.inSeason
+      ? '<span class="badge danger">⛔ Active today</span> No work under direct sun or in open areas 12:30 PM - 3:00 PM.'
+      : '<span class="badge info">ℹ Off-season</span> Next ban starts 15 June ' + s.nextYear + ". Plan shade, water and shifts early.";
+    return '<div class="card"><p>' + msg + '</p><p class="small muted" style="margin:0">Annual rule: 15 June to 15 September, 12:30 PM to 3:00 PM. Report violations to MOHRE 600590000.</p></div>';
+  }
+
+  /* Regulations */
+  views.regs = function (param) {
+    if (param) {
+      var r = D.regulatory.filter(function (x) { return x.id === param; })[0];
+      if (!r) return notFound();
+      var h = '<p><a href="#/regs">&larr; All regulations</a></p>' + pageHead(r.title, r.summary) + '<div class="btn-row">' + markBtn("regs/" + r.id) +
+        '<button type="button" class="btn btn-sm no-print" data-print>Print</button></div>' +
+        '<div class="card"><ul>' + r.points.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("") + "</ul></div>" +
+        '<div class="callout warn"><strong>Verify</strong>' + esc(r.verify) + "</div>";
+      if (r.id === "reg-midday") h += heatSection();
+      return h;
+    }
+    return pageHead("Dubai & UAE Regulatory Framework", "Key requirements at a glance. Tap an item for details.") +
+      '<div class="card list-card">' + D.regulatory.map(function (r) {
+        return '<a class="row-link" href="#/regs/' + r.id + '"><span class="grow"><strong>' + esc(r.title) + '</strong><br><span class="small muted">' + esc(r.summary) + '</span></span><span class="badge neutral">' + esc(r.badge) + '</span><span class="chev" aria-hidden="true">›</span></a>';
+      }).join("") + "</div>" +
+      '<div class="callout warn"><strong>Important</strong>' + esc(D.meta.disclaimer) + "</div>";
+  };
+
+  function heatSection() {
+    return '<div class="section-title"><h2>Heat Stress flag system</h2></div>' +
+      '<p class="small muted">Colour flags guide work-rest and hydration. Use measured WBGT where your site has a monitor; otherwise use the advisory tool in Field Tools.</p>' +
+      D.heatFlags.map(function (f) {
+        return '<div class="flag-row"><span class="flag-dot" style="background:' + f.color + '" aria-hidden="true"></span><div><strong>' + esc(f.name) + " flag</strong> <span class=\"badge neutral\">" + esc(f.range) + '</span><br><span class="small">' + esc(f.action) + "</span></div></div>";
+      }).join("") +
+      '<div class="section-title"><h2>Heat illness: recognise and act</h2></div>' +
+      D.heatSymptoms.map(function (s) {
+        return '<div class="card"><h3>' + esc(s.name) + '</h3><p><strong>Signs:</strong> ' + esc(s.signs) + '</p><p style="margin:0"><strong>Action:</strong> ' + esc(s.action) + "</p></div>";
+      }).join("") +
+      '<div class="card"><h3>Hydration protocol</h3><ul><li>Cool drinking water within easy reach of every worker.</li><li>About 250 ml every 15 to 20 minutes in hot conditions; do not wait for thirst.</li><li>Electrolyte drinks for long hot shifts.</li><li>Acclimatise new workers gradually over the first days.</li><li>Check urine colour: pale is good, dark means drink more.</li></ul></div>';
+  }
+
+  /* Checklists */
+  views.checklists = function (param) {
+    var d = today();
+    if (param) {
+      var c = D.checklists.filter(function (x) { return x.id === param; })[0];
+      if (!c) return notFound();
+      var st = checkState(c, d), pct = Math.round(st.done.length / c.items.length * 100);
+      var h = '<p><a href="#/checklists">&larr; All checklists</a></p>' + pageHead(c.title, c.freq + " checklist") +
+        '<div class="card"><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '" aria-label="Progress"><div style="width:' + pct + '%"></div></div>' +
+        '<p class="small" style="margin:8px 0 0"><strong id="cl-count">' + st.done.length + " of " + c.items.length + "</strong> complete (" + pct + '%)</p></div>' +
+        '<div class="card" id="cl-items">' + c.items.map(function (it, i) {
+          var on = st.done.indexOf(i) !== -1;
+          return '<label class="check-item' + (on ? " done" : "") + '"><input type="checkbox" data-i="' + i + '"' + (on ? " checked" : "") + '><span>' + esc(it) + "</span></label>";
+        }).join("") + "</div>" +
+        '<div class="field no-print"><label for="cl-notes">Notes / findings</label><textarea id="cl-notes" placeholder="Record defects, actions and responsible persons">' + esc(store.get("clnotes|" + st.key, "")) + "</textarea></div>" +
+        '<div class="btn-row">' + markBtn("checklists/" + c.id) +
+        '<button type="button" class="btn btn-sm" data-export="' + c.id + '">Copy summary</button>' +
+        '<button type="button" class="btn btn-sm" data-print>Print</button>' +
+        '<button type="button" class="btn btn-sm btn-danger" data-reset="' + c.id + '">Reset</button></div>' +
+        '<p class="small muted print-only">Inspected by: ____________ Date: ' + d + "</p>";
+      return h;
+    }
+    var h2 = pageHead("HSE Checklists", "Tick items on site. Progress is saved on this device.");
+    ["Daily", "Weekly", "Monthly"].forEach(function (f) {
+      var items = D.checklists.filter(function (c) { return c.freq === f; });
+      h2 += '<div class="section-title"><h2>' + f + "</h2></div>";
+      h2 += '<div class="card list-card">' + items.map(function (c) {
+        var s = checkState(c, d), p = Math.round(s.done.length / c.items.length * 100);
+        var b = p === 100 ? '<span class="badge success">✔ Done</span>' : p > 0 ? '<span class="badge warning">' + p + "%</span>" : '<span class="badge neutral">0%</span>';
+        return '<a class="row-link" href="#/checklists/' + c.id + '"><span class="grow"><strong>' + esc(c.title) + '</strong><br><span class="small muted">' + c.items.length + " items</span></span>" + b + '<span class="chev" aria-hidden="true">›</span></a>';
+      }).join("") + "</div>";
+    });
+    h2 += '<div class="btn-row"><button type="button" class="btn" data-print>Print overview</button></div>';
+    return h2;
+  };
+
+  function bindChecklist(id) {
+    var c = D.checklists.filter(function (x) { return x.id === id; })[0];
+    if (!c) return;
+    var d = today();
+    $$("#cl-items input").forEach(function (cb) {
+      cb.addEventListener("change", function () {
+        var all = store.get("checks", {}), st = checkState(c, d), arr = (all[st.key] || []).slice(), i = Number(cb.getAttribute("data-i"));
+        var pos = arr.indexOf(i);
+        if (cb.checked && pos === -1) arr.push(i);
+        if (!cb.checked && pos !== -1) arr.splice(pos, 1);
+        all[st.key] = arr;
+        store.set("checks", all);
+        render();
+        var el = $("#cl-items input[data-i='" + i + "']"); if (el) el.focus();
+      });
+    });
+    var notes = $("#cl-notes");
+    if (notes) notes.addEventListener("input", function () { store.set("clnotes|" + checkState(c, d).key, notes.value); });
+  }
+
+  function checklistSummary(c) {
+    var d = today(), st = checkState(c, d);
+    var lines = ["HSE CHECKLIST: " + c.title + " (" + c.freq + ")", "Date: " + d, "Complete: " + st.done.length + "/" + c.items.length, ""];
+    c.items.forEach(function (it, i) { lines.push((st.done.indexOf(i) !== -1 ? "[x] " : "[ ] ") + it); });
+    var n = store.get("clnotes|" + st.key, "");
+    if (n) { lines.push("", "Notes: " + n); }
+    return lines.join("\n");
+  }
+
+  /* Permit-to-work */
+  views.ptw = function (param) {
+    if (param) {
+      var p = D.ptw.filter(function (x) { return x.id === param; })[0];
+      if (!p) return notFound();
+      return '<p><a href="#/ptw">&larr; All permits</a></p>' + pageHead(p.title + " Permit", "Required controls, pre-work checks and stop-work triggers.") +
+        '<div class="btn-row">' + markBtn("ptw/" + p.id) + '<button type="button" class="btn btn-sm" data-print>Print</button></div>' +
+        '<div class="card"><h2>Required controls</h2><ul>' + p.controls.map(li).join("") + "</ul></div>" +
+        '<div class="card"><h2>Pre-work verification</h2><ul>' + p.verify.map(li).join("") + "</ul></div>" +
+        '<div class="callout danger"><strong>⛔ Stop work if</strong><ul style="margin:4px 0 0">' + p.stop.map(li).join("") + "</ul></div>" +
+        '<div class="callout warn"><strong>Verify</strong>Follow your project PTW procedure and authority requirements; this is a field summary.</div>';
+    }
+    return pageHead("Permit-to-Work & High-Risk Activities", "Select an activity.") +
+      '<div class="card list-card">' + D.ptw.map(function (p) {
+        return '<a class="row-link" href="#/ptw/' + p.id + '"><span class="grow"><strong>' + esc(p.title) + '</strong></span><span class="chev" aria-hidden="true">›</span></a>';
+      }).join("") + "</div>";
+  };
+  function li(s) { return "<li>" + esc(s) + "</li>"; }
+
+  /* Tools */
+  var toolState = { L: 0, S: 0 };
+  var LIKE = ["Rare", "Unlikely", "Possible", "Likely", "Almost certain"];
+  var SEV = ["Negligible", "Minor", "Moderate", "Major", "Catastrophic"];
+  function riskLevel(score) {
+    if (score <= 4) return { n: "Low", cls: "lv-low", tone: "ok", ctl: "Acceptable. Manage by routine procedures and monitor." };
+    if (score <= 9) return { n: "Medium", cls: "lv-med", tone: "warn", ctl: "Reduce as far as reasonably practicable. Supervisor control and task briefing required." };
+    if (score <= 16) return { n: "High", cls: "lv-high", tone: "warn", ctl: "Senior management attention. Additional controls and a permit/method statement before work proceeds." };
+    return { n: "Extreme", cls: "lv-ext", tone: "danger", ctl: "Unacceptable. Do not start or continue until the risk is reduced; escalate to senior management." };
+  }
+
+  views.tools = function (param) {
+    var tabs = [["risk", "Risk matrix"], ["heat", "Heat advisory"], ["ladder", "Ladder & crane"]];
+    var cur = param || "risk";
+    var h = pageHead("Field Tools & Calculators", "Quick decision aids for site.") +
+      '<div class="chips" role="tablist" aria-label="Tools">' + tabs.map(function (t) {
+        return '<button type="button" role="tab" class="chip" aria-selected="' + (t[0] === cur) + '" data-tool="' + t[0] + '">' + t[1] + "</button>";
+      }).join("") + "</div>";
+    if (cur === "heat") return h + toolHeat();
+    if (cur === "ladder") return h + toolLadder();
+    return h + toolRisk();
+  };
+
+  function toolRisk() {
+    var L = toolState.L, S = toolState.S, res = "";
+    if (L && S) {
+      var sc = L * S, lv = riskLevel(sc);
+      res = '<div class="result-box ' + lv.cls + '" style="color:#1b2430"><div class="small">Risk score (Likelihood ' + L + " x Severity " + S + ')</div><div class="result-big">' + sc + " &mdash; " + lv.n + '</div><p style="margin:8px 0 0">' + esc(lv.ctl) + "</p></div>";
+    } else {
+      res = '<div class="empty">Select a likelihood and a severity.</div>';
+    }
+    var grid = '<div class="matrix" role="group" aria-label="5 by 5 risk matrix"><div class="h"></div>';
+    for (var s = 1; s <= 5; s++) grid += '<div class="h">S' + s + "</div>";
+    for (var l = 5; l >= 1; l--) {
+      grid += '<div class="h">L' + l + "</div>";
+      for (var s2 = 1; s2 <= 5; s2++) {
+        var v = l * s2, lvx = riskLevel(v), on = L === l && S === s2;
+        grid += '<button type="button" class="' + lvx.cls + '" data-cell="' + l + "," + s2 + '" aria-pressed="' + on + '" aria-label="Likelihood ' + l + ", severity " + s2 + ", score " + v + ", " + lvx.n + '">' + v + "</button>";
+      }
+    }
+    grid += "</div>";
+    return '<div class="card"><h2>5x5 Risk Matrix (HIRA)</h2><div class="field-row"><div class="field"><label for="rl">Likelihood</label><select id="rl"><option value="0">Select&hellip;</option>' +
+      LIKE.map(function (x, i) { return '<option value="' + (i + 1) + '"' + (L === i + 1 ? " selected" : "") + ">" + (i + 1) + " - " + x + "</option>"; }).join("") + '</select></div>' +
+      '<div class="field"><label for="rs">Severity</label><select id="rs"><option value="0">Select&hellip;</option>' +
+      SEV.map(function (x, i) { return '<option value="' + (i + 1) + '"' + (S === i + 1 ? " selected" : "") + ">" + (i + 1) + " - " + x + "</option>"; }).join("") + "</select></div></div>" +
+      grid + '<div aria-live="polite">' + res + "</div>" +
+      '<p class="small muted">Score bands: 1-4 Low, 5-9 Medium, 10-16 High, 17-25 Extreme. Use your company risk matrix if it differs.</p>' +
+      '<div class="btn-row"><button type="button" class="btn btn-sm" id="risk-reset">Clear</button></div></div>';
+  }
+
+  /* Heat index (Rothfusz regression, NWS) in Celsius input */
+  function heatIndexC(tc, rh) {
+    var t = tc * 9 / 5 + 32;
+    var hi = 0.5 * (t + 61 + (t - 68) * 1.2 + rh * 0.094);
+    if ((hi + t) / 2 >= 80) {
+      hi = -42.379 + 2.04901523 * t + 10.14333127 * rh - 0.22475541 * t * rh - 0.00683783 * t * t - 0.05481717 * rh * rh +
+        0.00122874 * t * t * rh + 0.00085282 * t * rh * rh - 0.00000199 * t * t * rh * rh;
+      if (rh < 13 && t >= 80 && t <= 112) hi -= ((13 - rh) / 4) * Math.sqrt((17 - Math.abs(t - 95)) / 17);
+      else if (rh > 85 && t >= 80 && t <= 87) hi += ((rh - 85) / 10) * ((87 - t) / 5);
+    }
+    return (hi - 32) * 5 / 9;
+  }
+  function flagFor(hi) {
+    if (hi < 27) return D.heatFlags[0];
+    if (hi < 32) return D.heatFlags[1];
+    if (hi < 41) return D.heatFlags[2];
+    if (hi < 54) return D.heatFlags[3];
+    return D.heatFlags[4];
+  }
+  function toolHeat() {
+    var t = store.get("heat", { t: 38, rh: 50 });
+    var hi = heatIndexC(t.t, t.rh), f = flagFor(hi);
+    var water = hi < 27 ? "About 250 ml every 30 minutes" : hi < 32 ? "About 250 ml every 20-30 minutes" : hi < 41 ? "About 250 ml every 15-20 minutes" : "250 ml every 15 minutes; supervised breaks";
+    var cycle = hi < 27 ? "Normal work" : hi < 32 ? "Normal with reminders" : hi < 41 ? "Work-rest cycles; schedule heavy work early" : hi < 54 ? "Essential work only with strict rest" : "Stop non-essential outdoor work";
+    return '<div class="card"><h2>Heat Stress / Hydration Advisory</h2><div class="field-row"><div class="field"><label for="ht">Air temperature (&deg;C)</label><input id="ht" type="number" inputmode="decimal" min="10" max="60" step="0.5" value="' + t.t + '"></div>' +
+      '<div class="field"><label for="hr">Relative humidity (%)</label><input id="hr" type="number" inputmode="decimal" min="1" max="100" step="1" value="' + t.rh + '"></div></div>' +
+      '<div class="result-box" aria-live="polite"><div class="small">Estimated heat index</div><div class="result-big">' + hi.toFixed(1) + " &deg;C</div>" +
+      '<p style="margin:8px 0 0"><span class="flag-dot" style="display:inline-block;vertical-align:middle;background:' + f.color + '" aria-hidden="true"></span> <strong>' + esc(f.name) + " flag</strong> &mdash; " + esc(f.action) + "</p>" +
+      "<p class=\"small\" style=\"margin:8px 0 0\"><strong>Hydration:</strong> " + water + "<br><strong>Work pattern:</strong> " + cycle + "</p></div>" +
+      '<div class="callout warn"><strong>Estimate only</strong>This uses a heat-index formula, not measured WBGT, and ignores direct sun, clothing and workload. Use a site WBGT meter and your HSE plan where available.</div>' +
+      '<div class="callout danger"><strong>Midday break</strong>15 June - 15 September: no work in direct sun or open areas 12:30 PM - 3:00 PM.</div></div>';
+  }
+
+  function toolLadder() {
+    var s = store.get("ladder", { h: 4 });
+    var h = Number(s.h) || 0, base = h / 4, len = Math.sqrt(h * h + base * base);
+    return '<div class="card"><h2>Ladder 4:1 Ratio</h2><div class="field"><label for="lh">Height to support point (m)</label><input id="lh" type="number" inputmode="decimal" min="0" step="0.1" value="' + esc(s.h) + '"></div>' +
+      '<div class="result-box" aria-live="polite"><div class="small">Base distance from wall</div><div class="result-big">' + base.toFixed(2) + " m</div>" +
+      '<p style="margin:8px 0 0">Minimum ladder length to reach: <strong>' + (len + 1).toFixed(1) + ' m</strong> (includes 1 m extension above the landing).</p></div>' +
+      '<div class="callout"><strong>Rule</strong>' + esc(D.quickRefs.ladder) + "</div></div>" +
+      '<div class="card"><h2>Crane Wind Speed Quick Reference</h2><div class="field"><label for="wk">Wind speed</label><div class="field-row"><input id="wk" type="number" inputmode="decimal" min="0" step="0.1" value="' + esc(store.get("wind", { v: 20 }).v) + '" aria-label="Wind speed value">' +
+      '<select id="wu" aria-label="Wind speed unit"><option value="kmh"' + (store.get("wind", { u: "kmh" }).u === "kmh" ? " selected" : "") + '>km/h</option><option value="ms"' + (store.get("wind", { u: "kmh" }).u === "ms" ? " selected" : "") + ">m/s</option></select></div></div>" + windResult() +
+      '<div class="callout warn"><strong>Always check the load chart</strong>' + esc(D.quickRefs.crane) + "</div></div>";
+  }
+  function windResult() {
+    var w = store.get("wind", { v: 20, u: "kmh" }), ms = w.u === "ms" ? w.v : w.v / 3.6, kmh = ms * 3.6;
+    var tone = ms < 7 ? ["success", "Within typical limits", "Proceed with normal controls and monitor the wind."] :
+      ms < 9 ? ["warning", "Approaching typical limit", "Review the load chart, reduce sail area loads and brief the team."] :
+        ["danger", "At or above typical limit", "Stop lifting unless the manufacturer's chart and the appointed person confirm it is safe."];
+    return '<div class="result-box tone-' + tone[0] + '" aria-live="polite"><div class="result-big">' + ms.toFixed(1) + " m/s &middot; " + kmh.toFixed(0) + ' km/h</div><p style="margin:8px 0 0"><strong>' + tone[1] + ".</strong> " + tone[2] + "</p></div>";
+  }
+
+  /* Toolbox talks */
+  views.tbt = function (param) {
+    if (param) {
+      var t = D.tbt.filter(function (x) { return x.id === param; })[0];
+      if (!t) return notFound();
+      var log = store.get("tbtlog", []).filter(function (e) { return e.id === t.id; }).slice(-5).reverse();
+      return '<p><a href="#/tbt">&larr; All talks</a></p>' + pageHead("Toolbox Talk: " + t.title, "About " + t.minutes + " minutes. Read the points, then ask the question.") +
+        '<div class="btn-row">' + markBtn("tbt/" + t.id) + '<button type="button" class="btn btn-sm" data-print>Print</button></div>' +
+        '<div class="card"><h2>Talking points</h2><ol>' + t.points.map(li).join("") + "</ol></div>" +
+        '<div class="callout"><strong>Ask the crew</strong>' + esc(t.ask) + "</div>" +
+        '<div class="card no-print"><h2>Attendance log</h2><form id="tbt-form"><div class="field-row"><div class="field"><label for="tb-date">Date</label><input id="tb-date" type="date" value="' + today() + '"></div>' +
+        '<div class="field"><label for="tb-n">Attendees</label><input id="tb-n" type="number" inputmode="numeric" min="0" value="10"></div></div>' +
+        '<div class="field"><label for="tb-by">Delivered by</label><input id="tb-by" type="text" autocomplete="name"></div>' +
+        '<div class="field"><label for="tb-note">Notes / questions raised</label><textarea id="tb-note"></textarea></div>' +
+        '<button type="submit" class="btn btn-primary">Save attendance</button></form>' +
+        '<div class="section-title"><h3>Recent records</h3></div>' + (log.length ? log.map(function (e) {
+          return '<div class="log-entry"><header><strong>' + esc(e.date) + "</strong><span>" + esc(e.n) + " attendees</span></header><div class=\"small\">By " + esc(e.by || "n/a") + (e.note ? " &middot; " + esc(e.note) : "") + "</div></div>";
+        }).join("") : '<div class="empty">No records saved for this talk yet.</div>') + "</div>";
+    }
+    return pageHead("Toolbox Talks", "Ready 5-minute talks with attendance notes saved on this device.") +
+      '<div class="card list-card">' + D.tbt.map(function (t) {
+        return '<a class="row-link" href="#/tbt/' + t.id + '"><span class="grow"><strong>' + esc(t.title) + '</strong><br><span class="small muted">' + t.minutes + ' min &middot; ' + t.points.length + ' points</span></span><span class="chev" aria-hidden="true">›</span></a>';
+      }).join("") + "</div>";
+  };
+
+  /* Incidents */
+  views.incident = function () {
+    var near = store.get("nearmiss", []).slice().reverse();
+    var five = store.get("fivewhy", { problem: "", w: ["", "", "", "", ""], root: "" });
+    return pageHead("Incident Reporting & Investigation", "Respond, preserve, notify, investigate.") +
+      '<div class="callout danger"><strong>Emergency?</strong>Call 998 (ambulance), 997 (fire/rescue) or 999 (police) first. <a href="tel:998">Call 998</a> &middot; <a href="tel:997">Call 997</a> &middot; <a href="tel:999">Call 999</a></div>' +
+      '<div class="card"><h2>1. Immediate response</h2><ol class="steps">' + D.incident.immediate.map(function (s, i) {
+        return '<li><span class="step-n" aria-hidden="true">' + (i + 1) + "</span><span>" + esc(s) + "</span></li>";
+      }).join("") + "</ol></div>" +
+      '<div class="card"><h2>2. Reporting & notification</h2><div class="table-wrap"><table><thead><tr><th>Who</th><th>When / how</th></tr></thead><tbody>' + D.incident.reporting.map(function (r) {
+        return "<tr><td><strong>" + esc(r.who) + "</strong></td><td>" + esc(r.when) + '<br><span class="small muted">' + esc(r.note) + "</span></td></tr>";
+      }).join("") + "</tbody></table></div>" +
+      '<div class="callout warn"><strong>Timelines vary</strong>Official sources cite 24 or 48 hours for notifying MOHRE of a workplace injury or death. Use the shortest applicable period as your target and confirm with MOHRE and your authority.</div></div>' +
+      '<div class="card no-print"><h2>3. Near-miss log</h2><form id="nm-form"><div class="field-row"><div class="field"><label for="nm-date">Date</label><input id="nm-date" type="date" value="' + today() + '"></div>' +
+      '<div class="field"><label for="nm-loc">Location</label><input id="nm-loc" type="text"></div></div>' +
+      '<div class="field"><label for="nm-desc">What happened?</label><textarea id="nm-desc" required></textarea></div>' +
+      '<div class="field"><label for="nm-act">Immediate action / follow-up</label><textarea id="nm-act"></textarea></div>' +
+      '<button type="submit" class="btn btn-primary">Save near-miss</button></form>' +
+      '<div class="section-title"><h3>Logged (' + near.length + ')</h3>' + (near.length ? '<button type="button" class="btn btn-sm" id="nm-copy">Copy log</button>' : "") + "</div>" +
+      (near.length ? near.map(function (e, i) {
+        return '<div class="log-entry"><header><strong>' + esc(e.date) + " &middot; " + esc(e.loc || "No location") + '</strong><button type="button" class="btn btn-sm btn-ghost" data-nm-del="' + (near.length - 1 - i) + '" aria-label="Delete this near-miss">Delete</button></header><div>' + esc(e.desc) + "</div>" + (e.act ? '<div class="small muted">Action: ' + esc(e.act) + "</div>" : "") + "</div>";
+      }).join("") : '<div class="empty">No near-misses logged yet.</div>') + "</div>" +
+      '<div class="card"><h2>4. 5-Whys root cause</h2><form id="fw-form"><div class="field"><label for="fw-p">Problem statement</label><textarea id="fw-p">' + esc(five.problem) + "</textarea></div>" +
+      D.incident.whys.map(function (q, i) {
+        return '<div class="field"><label for="fw-' + i + '">Why ' + (i + 1) + ". " + esc(q) + '</label><input id="fw-' + i + '" type="text" value="' + esc(five.w[i]) + '"></div>';
+      }).join("") +
+      '<div class="field"><label for="fw-r">Root cause and corrective actions</label><textarea id="fw-r">' + esc(five.root) + '</textarea></div>' +
+      '<div class="btn-row no-print"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn" id="fw-copy">Copy</button><button type="button" class="btn" data-print>Print</button><button type="button" class="btn btn-danger" id="fw-clear">Clear</button></div></form></div>';
+  };
+
+  /* PPE */
+  views.ppe = function () {
+    function card(p) { return '<div class="card ppe-card"><h3>' + esc(p.name) + '</h3><span class="badge info">' + esc(p.std) + '</span><p class="small" style="margin:4px 0 0">' + esc(p.note) + "</p></div>"; }
+    return pageHead("PPE & Signage Quick Reference", "Mandatory and task-specific protection, plus site colour codes.") +
+      '<div class="section-title"><h2>Mandatory on site</h2></div><div class="grid">' + D.ppe.mandatory.map(card).join("") + "</div>" +
+      '<div class="section-title"><h2>Task-specific</h2></div><div class="grid">' + D.ppe.task.map(card).join("") + "</div>" +
+      '<div class="callout"><strong>Note</strong>' + esc(D.ppe.note) + "</div>" +
+      '<div class="section-title"><h2>Safety colour codes</h2></div><div class="grid">' + D.ppe.colors.map(function (c) {
+        return '<div class="card" style="display:flex;gap:12px;align-items:flex-start"><span class="swatch" style="background:' + c.hex + '" aria-hidden="true"></span><div><h3 style="margin-bottom:4px">' + esc(c.name) + '</h3><p class="small" style="margin:0">' + esc(c.meaning) + '</p><p class="small muted" style="margin:4px 0 0">Typical shape: ' + esc(c.shape) + "</p></div></div>";
+      }).join("") + "</div>";
+  };
+
+  /* More / Saved / Settings / Search */
+  views.more = function () {
+    return pageHead("More", "Additional guides and settings.") + '<div class="card list-card">' + NAV.filter(function (n) { return n.group === "more"; }).map(function (n) {
+      return '<a class="row-link" href="#/' + n.id + '"><span aria-hidden="true">' + n.icon + '</span><span class="grow"><strong>' + esc(n.label) + '</strong></span><span class="chev" aria-hidden="true">›</span></a>';
+    }).join("") + "</div>";
+  };
+  views.saved = function () {
+    var m = getMarks();
+    return pageHead("Saved Items", "Your bookmarked guides.") + (m.length ? '<div class="card list-card">' + m.map(function (k) {
+      return '<a class="row-link" href="#/' + esc(k) + '"><span class="grow">' + esc(titleForKey(k)) + '</span><span class="chev" aria-hidden="true">›</span></a>';
+    }).join("") + "</div>" : '<div class="empty">Nothing saved yet. Use "Save" on any guide.</div>');
+  };
+  views.settings = function () {
+    var t = getTheme();
+    return pageHead("Settings", "Appearance and data on this device.") +
+      '<div class="card"><h2>Theme</h2><div class="chips" role="group" aria-label="Theme">' + THEMES.map(function (x) {
+        return '<button type="button" class="chip" aria-pressed="' + (x === t) + '" data-theme-set="' + x + '">' + x.charAt(0).toUpperCase() + x.slice(1) + "</button>";
+      }).join("") + "</div></div>" +
+      '<div class="card"><h2>Install</h2><p class="small">Install the app for the best offline experience.</p><div class="btn-row"><button type="button" class="btn" id="install-open">Install / Add to Home Screen</button></div></div>' +
+      '<div class="card"><h2>Your data</h2><p class="small">Checklists, logs and bookmarks are stored only on this device and are not uploaded.</p><div class="btn-row"><button type="button" class="btn" id="tip-reset">Show welcome tip again</button><button type="button" class="btn btn-danger" id="wipe">Erase all saved data</button></div></div>' +
+      '<div class="card"><h2>About</h2><p class="small">Version ' + esc(D.meta.version) + " &middot; content reviewed " + esc(D.meta.reviewed) + ".</p><p class=\"small muted\">" + esc(D.meta.disclaimer) + "</p></div>";
+  };
+
+  views.search = function (q) {
+    q = decodeURIComponent(q || "").trim();
+    var terms = q.toLowerCase().split(/\s+/).filter(Boolean), res = [];
+    if (terms.length) {
+      INDEX.forEach(function (it) {
+        var hay = (it.title + " " + it.text).toLowerCase(), score = 0, ok = true;
+        terms.forEach(function (t) {
+          if (hay.indexOf(t) === -1) ok = false;
+          if (it.title.toLowerCase().indexOf(t) !== -1) score += 3; else score += 1;
+        });
+        if (ok) res.push({ it: it, score: score });
+      });
+      res.sort(function (a, b) { return b.score - a.score; });
+    }
+    return pageHead("Search", q ? res.length + ' result' + (res.length === 1 ? "" : "s") + ' for "' + q + '"' : "Type a search on the Home page.") +
+      '<form id="search-form" role="search" class="field"><label for="sq" class="visually-hidden">Search</label><input id="sq" type="search" value="' + esc(q) + '" placeholder="Search guides&hellip;"></form>' +
+      (res.length ? '<div class="card list-card">' + res.slice(0, 40).map(function (r) {
+        return '<a class="row-link" href="#/' + esc(r.it.key) + '"><span class="grow"><strong>' + esc(r.it.title) + '</strong></span><span class="badge neutral">' + esc(r.it.type) + '</span><span class="chev" aria-hidden="true">›</span></a>';
+      }).join("") + "</div>" : (q ? '<div class="empty">No matches. Try a shorter or different word.</div>' : ""));
+  };
+
+  function notFound() {
+    return pageHead("Not found", "That page does not exist.") + '<div class="btn-row"><a class="btn btn-primary" href="#/home">Go to Home</a></div>';
+  }
+
+  /* ---------- Router ---------- */
+  var current = { route: "home", param: "" };
+  function parseHash() {
+    var h = (location.hash || "").replace(/^#\/?/, "");
+    var parts = h.split("/");
+    var route = parts[0] || "home";
+    var param = parts.slice(1).join("/");
+    return { route: route, param: param };
+  }
+  function render() {
+    var p = parseHash();
+    current = p;
+    var fn = views[p.route];
+    var html;
+    if (!fn) { html = notFound(); p.route = "home"; } else {
+      try { html = fn(p.param); } catch (e) { html = '<div class="callout danger"><strong>Something went wrong</strong>Please reload the page.</div>'; if (window.console) console.error(e); }
+    }
+    var y = window.scrollY;
+    view.innerHTML = html;
+    $("#topbar-title").textContent = TITLES[p.route] || "Guide";
+    document.title = (TITLES[p.route] || "Guide") + " | Dubai Safety Officer Guide";
+    renderNav(p.route);
+    $("#footer-disclaimer").textContent = D.meta.disclaimer;
+    bind(p);
+    return y;
+  }
+  var lastHash = null;
+  function onRoute() {
+    var h = location.hash;
+    var sameRoute = lastHash !== null && lastHash.split("/")[1] === h.split("/")[1] && lastHash.split("/")[2] === h.split("/")[2];
+    var y = window.scrollY;
+    render();
+    if (sameRoute) window.scrollTo(0, y); else { window.scrollTo(0, 0); var m = $("#main"); if (m && lastHash !== null) m.focus({ preventScroll: true }); }
+    lastHash = h;
+  }
+
+  /* ---------- Event binding per view ---------- */
+  function bind(p) {
+    $$("[data-mark]").forEach(function (b) {
+      b.addEventListener("click", function () { toggleMark(b.getAttribute("data-mark")); render(); });
+    });
+    $$("[data-print]").forEach(function (b) { b.addEventListener("click", function () { window.print(); }); });
+
+    if (p.route === "home") {
+      var hs = $("#home-search");
+      if (hs) hs.addEventListener("submit", function (e) { e.preventDefault(); var q = $("#q").value.trim(); if (q) location.hash = "#/search/" + encodeURIComponent(q); });
+      var ok = $("#onboard-ok");
+      if (ok) ok.addEventListener("click", function () { store.set("onboarded", true); render(); });
+    }
+    if (p.route === "search") {
+      var sf = $("#search-form");
+      if (sf) sf.addEventListener("submit", function (e) { e.preventDefault(); var q = $("#sq").value.trim(); location.hash = "#/search/" + encodeURIComponent(q); });
+    }
+    if (p.route === "checklists" && p.param) {
+      bindChecklist(p.param);
+      $$("[data-export]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var c = D.checklists.filter(function (x) { return x.id === b.getAttribute("data-export"); })[0];
+          copyText(checklistSummary(c), "Summary copied");
+        });
+      });
+      $$("[data-reset]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var c = D.checklists.filter(function (x) { return x.id === b.getAttribute("data-reset"); })[0];
+          openModal('<h2>Reset checklist?</h2><p>This clears all ticks and notes for "' + esc(c.title) + '" for the current period.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-reset">Reset</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
+            $("#do-reset").addEventListener("click", function () {
+              var all = store.get("checks", {}), st = checkState(c, today());
+              delete all[st.key]; store.set("checks", all); store.del("clnotes|" + st.key);
+              closeModal(); render(); toast("Checklist reset");
+            });
+          });
+        });
+      });
+    }
+    if (p.route === "tools") {
+      $$("[data-tool]").forEach(function (b) { b.addEventListener("click", function () { location.hash = "#/tools/" + b.getAttribute("data-tool"); }); });
+      $$("[data-cell]").forEach(function (b) {
+        b.addEventListener("click", function () { var a = b.getAttribute("data-cell").split(","); toolState.L = +a[0]; toolState.S = +a[1]; render(); });
+      });
+      var rl = $("#rl"), rs = $("#rs");
+      if (rl) rl.addEventListener("change", function () { toolState.L = +rl.value; render(); });
+      if (rs) rs.addEventListener("change", function () { toolState.S = +rs.value; render(); });
+      var rr = $("#risk-reset"); if (rr) rr.addEventListener("click", function () { toolState.L = 0; toolState.S = 0; render(); });
+      var ht = $("#ht"), hr = $("#hr");
+      if (ht && hr) {
+        var upd = function () {
+          var t = parseFloat(ht.value), rh = parseFloat(hr.value);
+          if (isNaN(t) || isNaN(rh) || rh < 1 || rh > 100 || t < 10 || t > 60) return;
+          store.set("heat", { t: t, rh: rh });
+          var box = ht.closest(".card").querySelectorAll(".result-box")[0];
+          var keep = [ht.value, hr.value];
+          var af = document.activeElement && document.activeElement.id;
+          var pos = document.activeElement && document.activeElement.selectionStart;
+          render();
+          var el = af && $("#" + af); if (el) { el.focus(); try { if (typeof pos === "number") el.setSelectionRange(pos, pos); } catch (e) {} }
+          void box; void keep;
+        };
+        ht.addEventListener("change", upd); hr.addEventListener("change", upd);
+        ht.addEventListener("keyup", function (e) { if (e.key === "Enter") upd(); });
+        hr.addEventListener("keyup", function (e) { if (e.key === "Enter") upd(); });
+      }
+      var lh = $("#lh");
+      if (lh) lh.addEventListener("change", function () { store.set("ladder", { h: Math.max(0, parseFloat(lh.value) || 0) }); render(); });
+      var wk = $("#wk"), wu = $("#wu");
+      if (wk && wu) {
+        var uw = function () { store.set("wind", { v: Math.max(0, parseFloat(wk.value) || 0), u: wu.value }); render(); };
+        wk.addEventListener("change", uw); wu.addEventListener("change", uw);
+      }
+    }
+    if (p.route === "tbt" && p.param) {
+      var tf = $("#tbt-form");
+      if (tf) tf.addEventListener("submit", function (e) {
+        e.preventDefault();
+        var n = parseInt($("#tb-n").value, 10);
+        if (isNaN(n) || n < 0) { toast("Enter a valid attendee count", true); return; }
+        var log = store.get("tbtlog", []);
+        log.push({ id: p.param, date: $("#tb-date").value || today(), n: n, by: $("#tb-by").value.trim(), note: $("#tb-note").value.trim() });
+        if (store.set("tbtlog", log)) { toast("Attendance saved"); render(); }
+      });
+    }
+    if (p.route === "incident") {
+      var nf = $("#nm-form");
+      if (nf) nf.addEventListener("submit", function (e) {
+        e.preventDefault();
+        var desc = $("#nm-desc").value.trim();
+        if (!desc) { toast("Describe what happened", true); return; }
+        var list = store.get("nearmiss", []);
+        list.push({ date: $("#nm-date").value || today(), loc: $("#nm-loc").value.trim(), desc: desc, act: $("#nm-act").value.trim(), at: nowStamp() });
+        if (store.set("nearmiss", list)) { toast("Near-miss saved"); render(); }
+      });
+      $$("[data-nm-del]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var i = +b.getAttribute("data-nm-del");
+          openModal('<h2>Delete this entry?</h2><p>This cannot be undone.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-del">Delete</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
+            $("#do-del").addEventListener("click", function () {
+              var l = store.get("nearmiss", []); l.splice(i, 1); store.set("nearmiss", l); closeModal(); render(); toast("Entry deleted");
+            });
+          });
+        });
+      });
+      var nc = $("#nm-copy");
+      if (nc) nc.addEventListener("click", function () {
+        var t = store.get("nearmiss", []).map(function (e) { return e.date + " | " + (e.loc || "-") + " | " + e.desc + (e.act ? " | Action: " + e.act : ""); }).join("\n");
+        copyText(t, "Near-miss log copied");
+      });
+      var ff = $("#fw-form");
+      var readFw = function () {
+        return { problem: $("#fw-p").value, w: [0, 1, 2, 3, 4].map(function (i) { return $("#fw-" + i).value; }), root: $("#fw-r").value };
+      };
+      if (ff) {
+        ff.addEventListener("submit", function (e) { e.preventDefault(); if (store.set("fivewhy", readFw())) toast("5-Whys saved"); });
+        ff.addEventListener("input", function () { store.set("fivewhy", readFw()); });
+        $("#fw-copy").addEventListener("click", function () {
+          var f = readFw();
+          copyText("5-WHYS ROOT CAUSE\nProblem: " + f.problem + "\n" + f.w.map(function (x, i) { return "Why " + (i + 1) + ": " + x; }).join("\n") + "\nRoot cause / actions: " + f.root, "5-Whys copied");
+        });
+        $("#fw-clear").addEventListener("click", function () { store.del("fivewhy"); render(); toast("Cleared"); });
+      }
+    }
+    if (p.route === "settings") {
+      $$("[data-theme-set]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var t = b.getAttribute("data-theme-set");
+          setTheme(t);
+          applyTheme(t); render();
+        });
+      });
+      var io = $("#install-open"); if (io) io.addEventListener("click", showInstall);
+      var tr = $("#tip-reset"); if (tr) tr.addEventListener("click", function () { store.set("onboarded", false); toast("Welcome tip will show on Home"); });
+      var wp = $("#wipe");
+      if (wp) wp.addEventListener("click", function () {
+        openModal('<h2>Erase all saved data?</h2><p>This removes checklists, notes, logs, bookmarks and settings from this device.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-wipe">Erase everything</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
+          $("#do-wipe").addEventListener("click", function () {
+            try { Object.keys(localStorage).filter(function (k) { return k.indexOf("hse.") === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
+            closeModal(); applyTheme("system"); render(); toast("All data erased");
+          });
+        });
+      });
+    }
+  }
+
+  function copyText(text, okMsg) {
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      var ok = false; try { ok = document.execCommand("copy"); } catch (e) {}
+      document.body.removeChild(ta);
+      toast(ok ? okMsg : "Copy not available. Use Print instead.", !ok);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast(okMsg); }, fallback);
+    } else { fallback(); }
+  }
+
+  /* ---------- Online / offline ---------- */
+  function updateOnline() { $("#offline-banner").hidden = navigator.onLine; }
+  window.addEventListener("online", updateOnline);
+  window.addEventListener("offline", updateOnline);
+
+  /* ---------- Install prompt ---------- */
+  var deferredPrompt = null;
+  function isStandalone() { return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true; }
+  function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); }
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault();
+    deferredPrompt = e;
+    if (!store.get("installDismissed", false) && !isStandalone()) $("#install-banner").hidden = false;
+  });
+  window.addEventListener("appinstalled", function () { $("#install-banner").hidden = true; deferredPrompt = null; toast("App installed"); });
+  function showInstall() {
+    if (isStandalone()) { toast("Already installed"); return; }
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      deferredPrompt.userChoice.then(function () { deferredPrompt = null; $("#install-banner").hidden = true; });
+      return;
+    }
+    if (isIOS()) {
+      openModal('<h2>Add to Home Screen</h2><ol><li>Tap the <strong>Share</strong> button in Safari.</li><li>Scroll and tap <strong>Add to Home Screen</strong>.</li><li>Tap <strong>Add</strong>.</li></ol><p class="small muted">The guide will then open full screen and work offline.</p><div class="btn-row"><button type="button" class="btn btn-primary" data-close>Got it</button></div>');
+    } else {
+      openModal('<h2>Install this app</h2><p>Use your browser menu and choose <strong>Install app</strong> or <strong>Add to Home screen</strong>. If the option is missing, open this page in Chrome, Edge or Safari.</p><div class="btn-row"><button type="button" class="btn btn-primary" data-close>Got it</button></div>');
+    }
+  }
+  $("#install-btn").addEventListener("click", showInstall);
+  $("#install-dismiss").addEventListener("click", function () { store.set("installDismissed", true); $("#install-banner").hidden = true; });
+  if (isIOS() && !isStandalone() && !store.get("iosHint", false)) {
+    setTimeout(function () {
+      var b = $("#install-banner");
+      $(".install-text span", b).textContent = "On iPhone/iPad: tap Share, then Add to Home Screen.";
+      $("#install-btn").textContent = "How";
+      b.hidden = false;
+      store.set("iosHint", true);
+    }, 4000);
+  }
+
+  /* ---------- Service worker + update notice ---------- */
+  if ("serviceWorker" in navigator) {
+    var refreshing = false;
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("./sw.js", { scope: "./" }).then(function (reg) {
+        function showUpdate(worker) {
+          $("#update-banner").hidden = false;
+          $("#update-btn").onclick = function () { worker.postMessage({ type: "SKIP_WAITING" }); };
+        }
+        if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+        reg.addEventListener("updatefound", function () {
+          var nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener("statechange", function () {
+            if (nw.state === "installed" && navigator.serviceWorker.controller) showUpdate(nw);
+          });
+        });
+        setInterval(function () { reg.update().catch(function () {}); }, 60 * 60 * 1000);
+      }).catch(function () { /* registration failure is non-fatal */ });
+    });
+    navigator.serviceWorker.addEventListener("controllerchange", function () {
+      if (refreshing) return; refreshing = true; window.location.reload();
+    });
+  }
+
+  /* ---------- Init ---------- */
+  $("#theme-btn").addEventListener("click", cycleTheme);
+  $("#side-theme").addEventListener("click", cycleTheme);
+  applyTheme(getTheme());
+  updateOnline();
+  window.addEventListener("hashchange", onRoute);
+  if (!location.hash) { history.replaceState(null, "", location.pathname + location.search + "#/home"); }
+  onRoute();
+})();

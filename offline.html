@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Offline | Dubai Safety Officer Guide</title>
+  <meta name="theme-color" content="#14213d">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <style>
+    :root { --bg:#f6f3ee; --surface:#fdfbf7; --text:#1b2430; --muted:#4a5563; --border:#d9d3c7; --danger:#a3221b; --danger-bg:#f6dedb; --primary:#c2410c; --on-primary:#fffaf3; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#121821; --surface:#1b2330; --text:#e8e4dc; --muted:#b4bdca; --border:#33405a; --danger:#ff8e86; --danger-bg:#43201e; --primary:#ff8a3d; --on-primary:#1a1208; } }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; font-size:1rem; line-height:1.55; background:var(--bg); color:var(--text); padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); overflow-x: clip; }
+    main { max-width: 640px; margin: 0 auto; }
+    h1 { font-size:1.5rem; margin:0 0 8px; } h2 { font-size:1.15rem; margin:24px 0 12px; }
+    p { margin:0 0 12px; color:var(--muted); }
+    .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:16px; margin-bottom:16px; }
+    .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    .tile { display:flex; flex-direction:column; min-height:88px; padding:14px; border-radius:16px; text-decoration:none; background:var(--danger-bg); color:var(--danger); border:2px solid var(--danger); }
+    .tile b { font-size:1.5rem; } .tile span { font-weight:700; }
+    .btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:8px 20px; border-radius:12px; background:var(--primary); color:var(--on-primary); font-weight:700; border:0; font:inherit; font-weight:700; cursor:pointer; text-decoration:none; }
+    .btn:focus-visible, .tile:focus-visible { outline:3px solid #1f5fa8; outline-offset:2px; }
+    .status { display:inline-block; padding:2px 12px; border-radius:999px; border:1px solid currentColor; font-weight:700; font-size:.85rem; }
+    .ok { color:#1f6b34; } @media (prefers-color-scheme: dark) { .ok { color:#7fd394; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>You are offline</h1>
+    <p>This page could not be loaded from the network. If you have opened the guide before, your saved checklists, tools and guides are still on this device.</p>
+    <div class="card">
+      <span class="status" id="status" role="status">Checking cache&hellip;</span>
+      <p style="margin-top:12px">Tap the button to open the guide from the offline cache.</p>
+      <a class="btn" href="./index.html">Open the guide</a>
+      <button class="btn" type="button" onclick="location.reload()" style="margin-left:8px">Try again</button>
+    </div>
+    <h2>Emergency numbers</h2>
+    <div class="grid">
+      <a class="tile" href="tel:999"><b>999</b><span>Dubai Police</span></a>
+      <a class="tile" href="tel:998"><b>998</b><span>Ambulance</span></a>
+      <a class="tile" href="tel:997"><b>997</b><span>Civil Defense</span></a>
+      <a class="tile" href="tel:991"><b>991</b><span>DEWA</span></a>
+      <a class="tile" href="tel:800900"><b>800900</b><span>Dubai Municipality</span></a>
+      <a class="tile" href="tel:600590000"><b>600590000</b><span>MOHRE</span></a>
+    </div>
+    <p style="margin-top:16px;font-size:.85rem">Midday break: no work under direct sun or in open areas 12:30 PM - 3:00 PM, 15 June to 15 September.</p>
+  </main>
+  <script>
+    (function () {
+      var el = document.getElementById("status");
+      if (!("caches" in window)) { el.textContent = "Cache not available"; return; }
+      caches.match("./index.html").then(function (hit) {
+        if (hit) { el.textContent = "Guide is cached and ready"; el.className = "status ok"; }
+        else { el.textContent = "Guide not cached yet. Reconnect once to enable offline use."; }
+      }).catch(function () { el.textContent = "Cache status unavailable"; });
+    })();
+  </script>
+</body>
+</html>

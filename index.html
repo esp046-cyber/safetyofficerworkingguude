@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>2026 Dubai Safety Officer Working Guide</title>
+  <meta name="description" content="Offline field guide for Dubai Safety Officers and HSE Engineers: emergency numbers, regulations, checklists, permit-to-work, risk calculators, toolbox talks and incident reporting.">
+  <link rel="canonical" href="https://esp046-cyber.github.io/safetyofficerworkingguude/">
+
+  <meta name="theme-color" id="theme-color" content="#f6f3ee">
+  <meta name="color-scheme" content="light dark">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dubai Safety Officer Guide">
+  <meta property="og:title" content="2026 Dubai Safety Officer Working Guide">
+  <meta property="og:description" content="Offline-ready HSE field guide for Dubai sites: checklists, permits, calculators, toolbox talks and incident workflow.">
+  <meta property="og:url" content="https://esp046-cyber.github.io/safetyofficerworkingguude/">
+  <meta property="og:image" content="https://esp046-cyber.github.io/safetyofficerworkingguude/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="2026 Dubai Safety Officer Working Guide">
+  <meta name="twitter:description" content="Offline-ready HSE field guide for Dubai sites.">
+  <meta name="twitter:image" content="https://esp046-cyber.github.io/safetyofficerworkingguude/og-image.png">
+
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Safety Guide">
+
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./favicon.ico" sizes="any">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="./icons/favicon-16x16.png">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="apple-touch-icon" sizes="152x152" href="./icons/icon-152.png">
+  <link rel="stylesheet" href="./css/styles.css">
+
+  <script>
+    /* Apply saved theme before first paint to avoid a flash. */
+    (function () {
+      try {
+        var t = localStorage.getItem("hse.theme") || "system";
+        document.documentElement.setAttribute("data-theme", t);
+        var dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.getElementById("theme-color").setAttribute("content", dark ? "#121821" : "#f6f3ee");
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <div id="offline-banner" class="banner banner-warn" role="status" hidden>
+    <span aria-hidden="true">&#9888;</span> You are offline. Guides, checklists and tools still work. Saved data stays on this device.
+  </div>
+
+  <div id="update-banner" class="banner banner-info" role="alert" hidden>
+    <span>A new version is ready.</span>
+    <button type="button" class="btn btn-sm" id="update-btn">Update now</button>
+  </div>
+
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary">
+      <div class="brand">
+        <img src="./icons/icon-96.png" width="44" height="44" alt="" class="brand-icon">
+        <div>
+          <div class="brand-title">Safety Officer Guide</div>
+          <div class="brand-sub">Dubai 2026</div>
+        </div>
+      </div>
+      <nav id="side-nav" aria-label="Main navigation"></nav>
+      <div class="sidebar-foot">
+        <button type="button" class="btn btn-ghost btn-block" id="side-theme" aria-label="Change theme"></button>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-title" id="topbar-title">Home</div>
+        <a class="sos-chip" href="tel:999" aria-label="Call emergency 999">
+          <span aria-hidden="true">&#9742;</span> 999
+        </a>
+        <button type="button" class="icon-btn" id="theme-btn" aria-label="Change theme"></button>
+      </header>
+
+      <main id="main" tabindex="-1">
+        <div id="view" aria-live="polite">
+          <div class="loading" role="status">Loading guide&hellip;</div>
+        </div>
+      </main>
+
+      <footer class="app-footer">
+        <p id="footer-disclaimer"></p>
+      </footer>
+    </div>
+  </div>
+
+  <nav class="bottom-nav" id="bottom-nav" aria-label="Main navigation"></nav>
+
+  <div id="install-banner" class="install-banner" hidden>
+    <div class="install-text">
+      <strong>Install this guide</strong>
+      <span>Add it to your home screen for full offline use on site.</span>
+    </div>
+    <div class="install-actions">
+      <button type="button" class="btn btn-sm btn-primary" id="install-btn">Install</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="install-dismiss">Not now</button>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <noscript>
+    <div class="banner banner-warn">This guide needs JavaScript. Emergency numbers: Police 999, Ambulance 998, Civil Defense 997.</div>
+  </noscript>
+
+  <script src="./assets/data.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

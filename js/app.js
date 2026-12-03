@@ -23,7 +23,160 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
-  function today() { return new Date().toISOString().slice(0, 10); }
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+  function ymd(d) { return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); }
+  function today() { return ymd(new Date()); }
+  function addDays(s, n) { var d = new Date(s + "T00:00:00"); d.setDate(d.getDate() + n); return ymd(d); }
+  function uid(p) { return p + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36); }
+  var EXT = { index: [], binders: {}, homeExtra: null };
+
+  /* ---------- Sites (each site keeps its own checklists, logs and registers) ---------- */
+  function getSites() {
+    var s = store.get("sites", null);
+    var rest = (Array.isArray(s) ? s : []).filter(function (x) { return x && x.id && x.id !== "main"; });
+    var main = (Array.isArray(s) ? s : []).filter(function (x) { return x && x.id === "main"; })[0] || { id: "main", name: "Main site" };
+    return [main].concat(rest);
+  }
+  function siteId() {
+    var id = store.get("site", "main");
+    return getSites().some(function (x) { return x.id === id; }) ? id : "main";
+  }
+  function siteName(id) {
+    id = id || siteId();
+    var f = getSites().filter(function (x) { return x.id === id; })[0];
+    return f ? f.name : "Main site";
+  }
+  function skey(k, id) { id = id || siteId(); return id === "main" ? k : "site." + id + "." + k; }
+  function sget(k, d) { return store.get(skey(k), d); }
+  function sset(k, v) { return store.set(skey(k), v); }
+  function sdel(k) { store.del(skey(k)); }
+  function sgetFor(id, k, d) { return store.get(skey(k, id), d); }
+  function setSite(id) { store.set("site", id); }
+  function ROLE() { return store.get("role", "new") === "senior" ? "senior" : "new"; }
+
+  function download(name, text, mime) {
+    try {
+      var blob = new Blob([text], { type: mime || "text/plain;charset=utf-8" });
+      var url = URL.createObjectURL(blob), a = document.createElement("a");
+      a.href = url; a.download = name; document.body.appendChild(a); a.click();
+      setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(url); }, 600);
+    } catch (e) { toast("Download is not available on this device", true); }
+  }
+
+  /* ---------- Action register (corrective actions; defects from checklists land here) ---------- */
+  function getActions() { return sget("actions", []); }
+  function saveActions(l) { return sset("actions", l); }
+  function addAction(a) {
+    var l = getActions();
+    a.id = a.id || uid("a"); a.status = a.status || "Open"; a.opened = a.opened || today();
+    l.push(a); saveActions(l);
+    return a;
+  }
+
+  /* ---------- Photo evidence (IndexedDB, compressed, stays on this device) ---------- */
+  var photoDB = null;
+  function pdb() {
+    if (photoDB) { return photoDB; }
+    photoDB = new Promise(function (res, rej) {
+      if (!window.indexedDB) { rej(new Error("IndexedDB unavailable")); return; }
+      var rq;
+      try { rq = indexedDB.open("hse-photos", 1); } catch (e) { rej(e); return; }
+      rq.onupgradeneeded = function () {
+        var st = rq.result.createObjectStore("photos", { keyPath: "id" });
+        st.createIndex("site", "site"); st.createIndex("ref", "ref");
+      };
+      rq.onsuccess = function () { res(rq.result); };
+      rq.onerror = function () { rej(rq.error); };
+    });
+    photoDB.catch(function () { photoDB = null; });
+    return photoDB;
+  }
+  function ptx(mode, fn) {
+    return pdb().then(function (db) {
+      return new Promise(function (res, rej) {
+        var tx = db.transaction("photos", mode), out = fn(tx.objectStore("photos"));
+        tx.oncomplete = function () { res(out ? out.result : undefined); };
+        tx.onerror = function () { rej(tx.error); };
+        tx.onabort = function () { rej(tx.error || new Error("aborted")); };
+      });
+    });
+  }
+  function photosByRef(ref) { return ptx("readonly", function (st) { return st.index("ref").getAll(ref); }); }
+  function photoGet(id) { return ptx("readonly", function (st) { return st.get(id); }); }
+  function photoPut(rec) { return ptx("readwrite", function (st) { return st.put(rec); }); }
+  function photoDelete(id) { return ptx("readwrite", function (st) { return st.delete(id); }); }
+  function photoClearAll() { return ptx("readwrite", function (st) { return st.clear(); }).catch(function () {}); }
+  function photoClearSite(site) {
+    return ptx("readwrite", function (st) {
+      var rq = st.index("site").openKeyCursor(IDBKeyRange.only(site));
+      rq.onsuccess = function () { var c = rq.result; if (c) { st.delete(c.primaryKey); c.continue(); } };
+      return rq;
+    }).catch(function () {});
+  }
+  function photoDeleteByPrefix(prefix) {
+    return ptx("readwrite", function (st) {
+      var rq = st.index("ref").openCursor(IDBKeyRange.bound(prefix, prefix + "￿"));
+      rq.onsuccess = function () { var c = rq.result; if (c) { c.delete(); c.continue(); } };
+      return rq;
+    }).catch(function () {});
+  }
+  function compressImage(file) {
+    return new Promise(function (res) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth || 1, h = img.naturalHeight || 1, k = Math.min(1, 1280 / Math.max(w, h));
+        var cv = document.createElement("canvas");
+        cv.width = Math.max(1, Math.round(w * k)); cv.height = Math.max(1, Math.round(h * k));
+        cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+        URL.revokeObjectURL(url);
+        if (cv.toBlob) { cv.toBlob(function (b) { res(b || file); }, "image/jpeg", 0.72); } else { res(file); }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); res(null); };
+      img.src = url;
+    });
+  }
+  function pickPhoto(ref) {
+    var inp = document.createElement("input");
+    inp.type = "file"; inp.accept = "image/*"; inp.setAttribute("capture", "environment");
+    inp.onchange = function () {
+      var f = inp.files && inp.files[0];
+      if (!f) { return; }
+      compressImage(f).then(function (blob) {
+        if (!blob) { toast("That file is not a readable image", true); return null; }
+        try { if (navigator.storage && navigator.storage.persist) { navigator.storage.persist(); } } catch (e) {}
+        return photoPut({ id: uid("p"), site: ref.split("|")[0], ref: ref, blob: blob, at: new Date().toISOString() }).then(function () { toast("Photo saved on this device"); hydratePhotos(); });
+      }).catch(function () { toast("Could not save the photo on this device", true); });
+    };
+    inp.click();
+  }
+  function photoToolsHtml(ref) {
+    return '<div class="item-tools"><button type="button" class="btn btn-sm no-print" data-photo-pick="' + esc(ref) + '">📷 Add photo</button><div class="thumbs" data-thumbs="' + esc(ref) + '"></div></div>';
+  }
+  var objUrls = [];
+  function hydratePhotos() {
+    var boxes = $$("[data-thumbs]");
+    if (!boxes.length || !window.indexedDB) { return; }
+    boxes.forEach(function (box) {
+      photosByRef(box.getAttribute("data-thumbs")).then(function (list) {
+        if (!document.body.contains(box)) { return; }
+        objUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
+        objUrls = [];
+        box.innerHTML = (list || []).sort(function (a, b) { return a.at < b.at ? -1 : 1; }).map(function (p) {
+          var u = URL.createObjectURL(p.blob); objUrls.push(u);
+          return '<button type="button" class="thumb" data-photo-view="' + esc(p.id) + '" aria-label="View evidence photo"><img src="' + u + '" alt="Evidence photo"></button>';
+        }).join("");
+      }).catch(function () {});
+    });
+  }
+  function viewPhoto(id) {
+    photoGet(id).then(function (p) {
+      if (!p) { return; }
+      var u = URL.createObjectURL(p.blob);
+      openModal('<h2>Evidence photo</h2><img class="photo-full" src="' + u + '" alt="Evidence photo taken ' + esc(p.at.slice(0, 10)) + '"><p class="small muted">Saved ' + esc(p.at.slice(0, 16).replace("T", " ")) + ' UTC</p><div class="btn-row"><button type="button" class="btn btn-danger" id="ph-del">Delete photo</button><button type="button" class="btn" data-close>Close</button></div>', function () {
+        $("#ph-del").addEventListener("click", function () { photoDelete(id).then(function () { closeModal(); hydratePhotos(); toast("Photo deleted"); }); });
+      });
+    }).catch(function () { toast("Could not open the photo", true); });
+  }
   function nowStamp() {
     var d = new Date();
     return d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -93,35 +246,42 @@
 
   /* ---------- Navigation ---------- */
   var NAV = [
-    { id: "home", label: "Home", icon: "⌂", bottom: true },
-    { id: "regs", label: "Rules", icon: "⚖", bottom: true },
-    { id: "checklists", label: "Checks", icon: "☑", bottom: true },
-    { id: "tools", label: "Tools", icon: "⚒", bottom: true },
-    { id: "more", label: "More", icon: "☰", bottom: true },
-    { id: "ptw", label: "Permit-to-Work", icon: "✍", bottom: false, group: "more" },
-    { id: "tbt", label: "Toolbox Talks", icon: "🗣", bottom: false, group: "more" },
-    { id: "incident", label: "Incidents", icon: "⚠", bottom: false, group: "more" },
-    { id: "ppe", label: "PPE & Signs", icon: "⛑", bottom: false, group: "more" },
-    { id: "saved", label: "Saved", icon: "★", bottom: false, group: "more" },
-    { id: "settings", label: "Settings", icon: "⚙", bottom: false, group: "more" }
+    { id: "home", label: "Home", icon: "⌂" },
+    { id: "regs", label: "Rules", icon: "⚖" },
+    { id: "checklists", label: "Checks", icon: "☑" },
+    { id: "tools", label: "Tools", icon: "⚒" },
+    { id: "learn", label: "Learn", icon: "🎓" },
+    { id: "manage", label: "Manage", icon: "📊" },
+    { id: "more", label: "More", icon: "☰" },
+    { id: "ptw", label: "Permit-to-Work", icon: "✍" },
+    { id: "tbt", label: "Toolbox Talks", icon: "🗣" },
+    { id: "incident", label: "Incidents", icon: "⚠" },
+    { id: "ppe", label: "PPE & Signs", icon: "⛑" },
+    { id: "saved", label: "Saved", icon: "★" },
+    { id: "settings", label: "Settings", icon: "⚙" }
   ];
+  var BOTTOM = {
+    "new": ["home", "regs", "checklists", "learn", "more"],
+    senior: ["home", "checklists", "tools", "manage", "more"]
+  };
   var TITLES = {
     home: "Home", regs: "Regulations", checklists: "HSE Checklists", tools: "Field Tools", more: "More", ptw: "Permit-to-Work",
-    tbt: "Toolbox Talks", incident: "Incidents", ppe: "PPE & Signage", saved: "Saved Items", settings: "Settings", search: "Search"
+    tbt: "Toolbox Talks", incident: "Incidents", ppe: "PPE & Signage", saved: "Saved Items", settings: "Settings", search: "Search",
+    learn: "Learn", manage: "Manage"
   };
+  function navById(id) { return NAV.filter(function (n) { return n.id === id; })[0]; }
 
-  function navHtml(items, cls, activeTop) {
+  function navHtml(items, activeTop) {
     return items.map(function (n) {
       var cur = n.id === activeTop ? ' aria-current="page"' : "";
-      return '<a class="nav-link ' + cls + '" href="#/' + n.id + '"' + cur + '><span class="ico" aria-hidden="true">' + n.icon + "</span><span>" + esc(n.label) + "</span></a>";
+      return '<a class="nav-link" href="#/' + n.id + '"' + cur + '><span class="ico" aria-hidden="true">' + n.icon + "</span><span>" + esc(n.label) + "</span></a>";
     }).join("");
   }
   function renderNav(route) {
-    var activeBottom = route;
-    var n = NAV.filter(function (x) { return x.id === route; })[0];
-    if (n && n.group === "more") activeBottom = "more";
-    $("#bottom-nav").innerHTML = navHtml(NAV.filter(function (x) { return x.bottom; }), "", activeBottom);
-    $("#side-nav").innerHTML = navHtml(NAV.filter(function (x) { return x.id !== "more"; }), "", route);
+    var ids = BOTTOM[ROLE()], active = route;
+    if (navById(route) && ids.indexOf(route) === -1) { active = "more"; }
+    $("#bottom-nav").innerHTML = navHtml(ids.map(navById), active);
+    $("#side-nav").innerHTML = navHtml(NAV.filter(function (x) { return x.id !== "more"; }), route);
   }
 
   /* ---------- Bookmarks ---------- */
@@ -152,9 +312,11 @@
     idx.push({ key: "ppe", type: "PPE", title: "PPE & Signage", text: D.ppe.mandatory.concat(D.ppe.task).map(function (p) { return p.name + " " + p.std; }).join(" ") });
     return idx;
   }
-  var INDEX = buildIndex();
+  var INDEX = null;
+  function getIndex() { if (!INDEX) { INDEX = buildIndex().concat(EXT.index); } return INDEX; }
   function titleForKey(key) {
-    var f = INDEX.filter(function (i) { return i.key === key; })[0];
+    if (key === "learn/glossary") { return "Glossary"; }
+    var f = getIndex().filter(function (i) { return i.key === key; })[0];
     return f ? f.title : key;
   }
 
@@ -165,27 +327,99 @@
     return '<div class="page-head"><h1>' + esc(title) + "</h1>" + (sub ? "<p>" + esc(sub) + "</p>" : "") + "</div>";
   }
 
-  /* Readiness: share of today's daily checklists completed */
+  /* ---------- Checklist state (per site, per period) ---------- */
+  var CL_FREQS = ["Daily", "Weekly", "Monthly", "Audit", "Review"];
+  var CL_GROUPS = { Daily: "Daily", Weekly: "Weekly", Monthly: "Monthly", Audit: "Audit readiness", Review: "Management reviews" };
   function dailyChecklists() { return D.checklists.filter(function (c) { return c.freq === "Daily"; }); }
-  function checkState(c, dateKey) {
-    var all = store.get("checks", {});
-    var k = c.id + "|" + (c.freq === "Daily" ? dateKey : c.freq === "Weekly" ? weekKey(dateKey) : dateKey.slice(0, 7));
-    return { key: k, done: (all[k] || []) };
-  }
   function weekKey(d) {
     var dt = new Date(d + "T00:00:00");
-    var day = (dt.getDay() + 6) % 7;
-    dt.setDate(dt.getDate() - day);
-    return dt.toISOString().slice(0, 10);
+    dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
+    return ymd(dt);
   }
-  function readiness() {
+  function periodKey(c, dateKey) {
+    return c.id + "|" + (c.freq === "Weekly" ? weekKey(dateKey) : c.freq === "Monthly" ? dateKey.slice(0, 7) : dateKey);
+  }
+  function checkState(c, dateKey, id) {
+    var all = sgetFor(id || siteId(), "checks", {}), k = periodKey(c, dateKey || today());
+    return { key: k, done: all[k] || [] };
+  }
+  function readiness(id) {
     var list = dailyChecklists(), total = 0, done = 0, d = today();
-    list.forEach(function (c) { total += c.items.length; done += checkState(c, d).done.length; });
+    list.forEach(function (c) { total += c.items.length; done += checkState(c, d, id).done.length; });
     return { pct: total ? Math.round((done / total) * 100) : 0, done: done, total: total };
+  }
+  function itemRef(c, i) { return siteId() + "|" + checkState(c, today()).key + "#" + i; }
+  function flagsFor(c) { return sget("flags", {})[checkState(c, today()).key] || []; }
+  function setChecked(c, i, on) {
+    var all = sget("checks", {}), k = checkState(c, today()).key, arr = (all[k] || []).slice(), pos = arr.indexOf(i);
+    if (on && pos === -1) { arr.push(i); }
+    if (!on && pos !== -1) { arr.splice(pos, 1); }
+    all[k] = arr; sset("checks", all);
+  }
+  function setFlag(c, i, on) {
+    var all = sget("flags", {}), k = checkState(c, today()).key, arr = (all[k] || []).slice(), pos = arr.indexOf(i);
+    if (on && pos === -1) { arr.push(i); }
+    if (!on && pos !== -1) { arr.splice(pos, 1); }
+    if (arr.length) { all[k] = arr; } else { delete all[k]; }
+    sset("flags", all);
+  }
+  function flagDialog(c, i, done) {
+    openModal('<h2>Log defect</h2><form id="fl-form"><p class="small muted">' + esc(c.items[i]) + '</p>' +
+      '<div class="field"><label for="fl-t">Defect or finding</label><textarea id="fl-t" required placeholder="What is wrong, and where?"></textarea></div>' +
+      '<div class="field-row"><div class="field"><label for="fl-s">Severity</label><select id="fl-s"><option>Low</option><option selected>Medium</option><option>High</option></select></div>' +
+      '<div class="field"><label for="fl-d">Due date</label><input id="fl-d" type="date" value="' + addDays(today(), 7) + '"></div></div>' +
+      '<div class="field"><label for="fl-o">Action owner</label><input id="fl-o" type="text" autocomplete="off"></div>' +
+      '<div class="btn-row"><button type="submit" class="btn btn-primary">Save to action register</button><button type="button" class="btn" data-close>Cancel</button></div></form>', function () {
+      $("#fl-t").focus();
+      $("#fl-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        var t = $("#fl-t").value.trim();
+        if (!t) { toast("Describe the defect", true); return; }
+        setFlag(c, i, true); setChecked(c, i, false);
+        addAction({ title: t, src: c.title + " (item " + (i + 1) + ")", sev: $("#fl-s").value, owner: $("#fl-o").value.trim(), due: $("#fl-d").value, ref: itemRef(c, i) });
+        closeModal(); toast("Defect added to the action register");
+        if (done) { done(); } else { render(); }
+      });
+    });
+  }
+  function guideHtml(g, open) {
+    if (!g) { return ""; }
+    return '<details class="acc"' + (open ? " open" : "") + '><summary><span class="acc-title">What good looks like, and what to do if it fails</span></summary><div class="acc-body">' +
+      "<h3>What good looks like</h3><ul>" + g.good.map(li).join("") + "</ul><h3>If it fails</h3><ul>" + g.fail.map(li).join("") + "</ul>" +
+      (g.evidence ? '<p class="small"><strong>Evidence to keep:</strong> ' + esc(g.evidence) + "</p>" : "") + "</div></details>";
+  }
+
+  /* Multilingual toolbox talk cards */
+  var LANGS = [["ar", "العربية"], ["hi", "हिन्दी"], ["ur", "اردو"]];
+  var tbtLang = "";
+  function tbtLangHtml(t) {
+    var X = window.HSE_X, tr = X && X.tbtLang && X.tbtLang[t.id];
+    if (!tr) { return ""; }
+    var rtl = tbtLang === "ar" || tbtLang === "ur";
+    return '<div class="card"><h2>Brief the crew in their language</h2><p class="small muted">Arabic, Hindi and Urdu versions of the same points. Ask a fluent speaker to check the wording before formal use.</p>' +
+      '<div class="chips no-print" role="group" aria-label="Language">' + LANGS.map(function (l) {
+        return '<button type="button" class="chip" lang="' + l[0] + '" aria-pressed="' + (tbtLang === l[0]) + '" data-tbt-lang="' + l[0] + '">' + l[1] + "</button>";
+      }).join("") + "</div>" +
+      (tbtLang && tr[tbtLang] ? '<ol class="lang-list' + (rtl ? " rtl" : "") + '" lang="' + tbtLang + '"' + (rtl ? ' dir="rtl"' : "") + ">" + tr[tbtLang].map(li).join("") + "</ol>" : '<p class="small muted" style="margin:8px 0 0">Choose a language to show the points.</p>') + "</div>";
+  }
+
+  function openSiteSwitcher() {
+    openModal('<h2>Switch site</h2><p class="small muted">Each site keeps its own checklists, logs, actions and documents.</p><div class="stack">' + getSites().map(function (x) {
+      return '<button type="button" class="btn btn-block' + (x.id === siteId() ? " btn-primary" : "") + '" data-site-go="' + esc(x.id) + '">' + esc(x.name) + (x.id === siteId() ? " (current)" : "") + "</button>";
+    }).join("") + '</div><div class="btn-row"><a class="btn" href="#/manage/sites" data-close>Add or manage sites</a><button type="button" class="btn" data-close>Close</button></div>', function (m) { bindSiteGo(m); });
+  }
+  function bindSiteGo(root) {
+    $$("[data-site-go]", root).forEach(function (b) {
+      b.addEventListener("click", function () {
+        setSite(b.getAttribute("data-site-go"));
+        if ($("#modal-root .modal")) { closeModal(); }
+        render(); toast("Site: " + siteName());
+      });
+    });
   }
 
   views.home = function () {
-    var r = readiness();
+    var r = readiness(), role = ROLE();
     var status = r.pct >= 90 ? ["success", "✔ Ready", "Daily checks nearly complete."] :
       r.pct >= 40 ? ["warning", "◔ In progress", "Finish today's daily checklists."] :
         ["danger", "✖ Not started", "Daily checks have not been completed yet."];
@@ -197,8 +431,13 @@
       '<form id="home-search" role="search"><label for="q" class="visually-hidden">Search all guides</label>' +
       '<input id="q" type="search" placeholder="Search guides, permits, checklists&hellip;" autocomplete="off"></form></div></section>';
 
+    h += '<div class="role-bar no-print"><div class="chips" role="group" aria-label="Your role">' +
+      [["new", "New officer"], ["senior", "Senior officer"]].map(function (x) {
+        return '<button type="button" class="chip" aria-pressed="' + (role === x[0]) + '" data-role-set="' + x[0] + '">' + x[1] + "</button>";
+      }).join("") + '</div><button type="button" class="btn btn-sm" data-site-switch aria-label="Switch site. Current site: ' + esc(siteName()) + '">Site: ' + esc(siteName()) + " ▾</button></div>";
+
     if (firstRun) {
-      h += '<div class="callout tip" id="onboard"><div><strong>Quick tip</strong>Emergency numbers are always at the top. Tick checklists daily to track readiness. Everything works offline and is saved on this device.</div>' +
+      h += '<div class="callout tip" id="onboard"><div><strong>Quick tip</strong>Pick <em>New officer</em> for a learning path and guided inspections, or <em>Senior officer</em> for KPIs, registers and management documents. You can switch any time. Emergency numbers are always at the top, and everything works offline and is saved on this device.</div>' +
         '<button type="button" class="btn btn-sm" id="onboard-ok">Got it</button></div>';
     }
 
@@ -213,17 +452,28 @@
       '<div><span class="badge ' + status[0] + '">' + status[1] + "</span><p class=\"small muted\" style=\"margin:8px 0 0\">" + status[2] + " " + r.done + " of " + r.total + " items done today.</p>" +
       '<a class="btn btn-sm btn-primary" href="#/checklists">Open checklists</a></div></div></div>';
 
+    if (EXT.homeExtra) {
+      try { h += EXT.homeExtra(role); } catch (e) { if (window.console) { console.error(e); } }
+    }
+
     h += '<div class="section-title"><h2>Midday break</h2></div>' + middayCard();
 
-    h += '<div class="section-title"><h2>Quick access</h2></div><div class="grid grid-3">' +
-      [["tools/risk", "⚒ Risk matrix", "Score likelihood x severity"],
+    var quick = role === "senior" ?
+      [["manage/kpi", "📊 KPI calculators", "LTIFR, TRIR, severity"],
+       ["manage/actions", "☑ Action register", "Owners, due dates, closure"],
+       ["manage/docs", "📅 Document tracker", "Certificates and expiry"],
+       ["tools/risk", "⚒ Risk matrix", "Score likelihood x severity"],
+       ["incident", "⚠ Incident workflow", "Report & investigate"],
+       ["ptw", "✍ Permit-to-Work", "Controls & stop-work triggers"]] :
+      [["learn/inspect", "🔎 Guided inspection", "Step-by-step with prompts"],
+       ["learn/first90", "🎓 First 90 days", "Your starting plan"],
+       ["tools/risk", "⚒ Risk matrix", "Score likelihood x severity"],
        ["tools/heat", "☀ Heat advisory", "Flag & hydration guidance"],
        ["ptw", "✍ Permit-to-Work", "Controls & stop-work triggers"],
-       ["tbt", "🗣 Toolbox talks", "5-minute talks"],
-       ["incident", "⚠ Incident workflow", "Report & investigate"],
-       ["ppe", "⛑ PPE & signs", "Standards & colour codes"]].map(function (q) {
-        return '<a class="card card-link" href="#/' + q[0] + '"><h3>' + q[1] + '</h3><p class="small muted" style="margin:0">' + q[2] + "</p></a>";
-      }).join("") + "</div>";
+       ["tbt", "🗣 Toolbox talks", "5-minute talks, 4 languages"]];
+    h += '<div class="section-title"><h2>Quick access</h2></div><div class="grid grid-3">' + quick.map(function (q) {
+      return '<a class="card card-link" href="#/' + q[0] + '"><h3>' + q[1] + '</h3><p class="small muted" style="margin:0">' + q[2] + "</p></a>";
+    }).join("") + "</div>";
 
     h += '<div class="section-title"><h2>Bookmarks</h2></div>';
     if (!marks.length) {
@@ -288,16 +538,20 @@
     var d = today();
     if (param) {
       var c = D.checklists.filter(function (x) { return x.id === param; })[0];
-      if (!c) return notFound();
-      var st = checkState(c, d), pct = Math.round(st.done.length / c.items.length * 100);
-      var h = '<p><a href="#/checklists">&larr; All checklists</a></p>' + pageHead(c.title, c.freq + " checklist") +
+      if (!c) { return notFound(); }
+      var X = window.HSE_X, st = checkState(c, d), flags = flagsFor(c), pct = Math.round(st.done.length / c.items.length * 100);
+      var h = '<p><a href="#/checklists">&larr; All checklists</a></p>' + pageHead(c.title, c.freq + " checklist - " + siteName()) +
         '<div class="card"><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '" aria-label="Progress"><div style="width:' + pct + '%"></div></div>' +
-        '<p class="small" style="margin:8px 0 0"><strong id="cl-count">' + st.done.length + " of " + c.items.length + "</strong> complete (" + pct + '%)</p></div>' +
+        '<p class="small" style="margin:8px 0 0"><strong id="cl-count">' + st.done.length + " of " + c.items.length + "</strong> complete (" + pct + "%)" + (flags.length ? " &middot; " + flags.length + " defect" + (flags.length === 1 ? "" : "s") + " logged" : "") + "</p></div>" +
+        (X && X.guides ? guideHtml(X.guides[c.id], false) : "") +
+        '<div class="btn-row no-print"><a class="btn btn-sm btn-primary" href="#/learn/inspect/' + c.id + '">Guided inspection</a></div>' +
         '<div class="card" id="cl-items">' + c.items.map(function (it, i) {
-          var on = st.done.indexOf(i) !== -1;
-          return '<label class="check-item' + (on ? " done" : "") + '"><input type="checkbox" data-i="' + i + '"' + (on ? " checked" : "") + '><span>' + esc(it) + "</span></label>";
+          var on = st.done.indexOf(i) !== -1, fl = flags.indexOf(i) !== -1;
+          return '<div class="check-row"><label class="check-item' + (on ? " done" : "") + '"><input type="checkbox" data-i="' + i + '"' + (on ? " checked" : "") + "><span>" + esc(it) + "</span></label>" +
+            '<div class="item-tools-row">' + (fl ? '<span class="badge danger">⚑ Defect logged</span><button type="button" class="btn btn-sm btn-ghost no-print" data-unflag="' + i + '">Clear flag</button>' : '<button type="button" class="btn btn-sm no-print" data-flag="' + i + '">⚑ Log defect</button>') + "</div>" +
+            photoToolsHtml(itemRef(c, i)) + "</div>";
         }).join("") + "</div>" +
-        '<div class="field no-print"><label for="cl-notes">Notes / findings</label><textarea id="cl-notes" placeholder="Record defects, actions and responsible persons">' + esc(store.get("clnotes|" + st.key, "")) + "</textarea></div>" +
+        '<div class="field no-print"><label for="cl-notes">Notes / findings</label><textarea id="cl-notes" placeholder="Record defects, actions and responsible persons">' + esc(sget("clnotes|" + st.key, "")) + "</textarea></div>" +
         '<div class="btn-row">' + markBtn("checklists/" + c.id) +
         '<button type="button" class="btn btn-sm" data-export="' + c.id + '">Copy summary</button>' +
         '<button type="button" class="btn btn-sm" data-print>Print</button>' +
@@ -305,14 +559,15 @@
         '<p class="small muted print-only">Inspected by: ____________ Date: ' + d + "</p>";
       return h;
     }
-    var h2 = pageHead("HSE Checklists", "Tick items on site. Progress is saved on this device.");
-    ["Daily", "Weekly", "Monthly"].forEach(function (f) {
+    var h2 = pageHead("HSE Checklists", "Tick items on site. Progress is saved on this device for " + siteName() + ".");
+    CL_FREQS.forEach(function (f) {
       var items = D.checklists.filter(function (c) { return c.freq === f; });
-      h2 += '<div class="section-title"><h2>' + f + "</h2></div>";
+      if (!items.length) { return; }
+      h2 += '<div class="section-title"><h2>' + esc(CL_GROUPS[f]) + "</h2></div>";
       h2 += '<div class="card list-card">' + items.map(function (c) {
-        var s = checkState(c, d), p = Math.round(s.done.length / c.items.length * 100);
+        var s = checkState(c, d), p = Math.round(s.done.length / c.items.length * 100), nf = flagsFor(c).length;
         var b = p === 100 ? '<span class="badge success">✔ Done</span>' : p > 0 ? '<span class="badge warning">' + p + "%</span>" : '<span class="badge neutral">0%</span>';
-        return '<a class="row-link" href="#/checklists/' + c.id + '"><span class="grow"><strong>' + esc(c.title) + '</strong><br><span class="small muted">' + c.items.length + " items</span></span>" + b + '<span class="chev" aria-hidden="true">›</span></a>';
+        return '<a class="row-link" href="#/checklists/' + c.id + '"><span class="grow"><strong>' + esc(c.title) + '</strong><br><span class="small muted">' + c.items.length + " items" + (nf ? " &middot; " + nf + " defect" + (nf === 1 ? "" : "s") : "") + "</span></span>" + b + '<span class="chev" aria-hidden="true">›</span></a>';
       }).join("") + "</div>";
     });
     h2 += '<div class="btn-row"><button type="button" class="btn" data-print>Print overview</button></div>';
@@ -321,29 +576,41 @@
 
   function bindChecklist(id) {
     var c = D.checklists.filter(function (x) { return x.id === id; })[0];
-    if (!c) return;
-    var d = today();
-    $$("#cl-items input").forEach(function (cb) {
+    if (!c) { return; }
+    $$("#cl-items input[data-i]").forEach(function (cb) {
       cb.addEventListener("change", function () {
-        var all = store.get("checks", {}), st = checkState(c, d), arr = (all[st.key] || []).slice(), i = Number(cb.getAttribute("data-i"));
-        var pos = arr.indexOf(i);
-        if (cb.checked && pos === -1) arr.push(i);
-        if (!cb.checked && pos !== -1) arr.splice(pos, 1);
-        all[st.key] = arr;
-        store.set("checks", all);
+        var i = Number(cb.getAttribute("data-i"));
+        setChecked(c, i, cb.checked);
+        if (cb.checked) { setFlag(c, i, false); }
         render();
-        var el = $("#cl-items input[data-i='" + i + "']"); if (el) el.focus();
+        var el = $("#cl-items input[data-i='" + i + "']"); if (el) { el.focus(); }
       });
     });
+    $$("[data-flag]").forEach(function (b) { b.addEventListener("click", function () { flagDialog(c, Number(b.getAttribute("data-flag"))); }); });
+    $$("[data-unflag]").forEach(function (b) { b.addEventListener("click", function () { setFlag(c, Number(b.getAttribute("data-unflag")), false); render(); toast("Flag cleared. The action stays in the register."); }); });
     var notes = $("#cl-notes");
-    if (notes) notes.addEventListener("input", function () { store.set("clnotes|" + checkState(c, d).key, notes.value); });
+    if (notes) { notes.addEventListener("input", function () { sset("clnotes|" + checkState(c, today()).key, notes.value); }); }
+    $$("[data-export]").forEach(function (b) { b.addEventListener("click", function () { copyText(checklistSummary(c), "Summary copied"); }); });
+    $$("[data-reset]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        openModal('<h2>Reset checklist?</h2><p>This clears all ticks, defect flags, notes and photos for "' + esc(c.title) + '" for the current period. Actions already added to the register are kept.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-reset">Reset</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
+          $("#do-reset").addEventListener("click", function () {
+            var st = checkState(c, today()), all = sget("checks", {}), fl = sget("flags", {});
+            delete all[st.key]; sset("checks", all);
+            delete fl[st.key]; sset("flags", fl);
+            sdel("clnotes|" + st.key);
+            photoDeleteByPrefix(siteId() + "|" + st.key + "#").then(function () { closeModal(); render(); toast("Checklist reset"); });
+          });
+        });
+      });
+    });
   }
 
   function checklistSummary(c) {
-    var d = today(), st = checkState(c, d);
-    var lines = ["HSE CHECKLIST: " + c.title + " (" + c.freq + ")", "Date: " + d, "Complete: " + st.done.length + "/" + c.items.length, ""];
-    c.items.forEach(function (it, i) { lines.push((st.done.indexOf(i) !== -1 ? "[x] " : "[ ] ") + it); });
-    var n = store.get("clnotes|" + st.key, "");
+    var d = today(), st = checkState(c, d), fl = flagsFor(c);
+    var lines = ["HSE CHECKLIST: " + c.title + " (" + c.freq + ")", "Site: " + siteName(), "Date: " + d, "Complete: " + st.done.length + "/" + c.items.length + (fl.length ? "  Defects: " + fl.length : ""), ""];
+    c.items.forEach(function (it, i) { lines.push((st.done.indexOf(i) !== -1 ? "[x] " : fl.indexOf(i) !== -1 ? "[!] " : "[ ] ") + it); });
+    var n = sget("clnotes|" + st.key, "");
     if (n) { lines.push("", "Notes: " + n); }
     return lines.join("\n");
   }
@@ -474,11 +741,11 @@
     if (param) {
       var t = D.tbt.filter(function (x) { return x.id === param; })[0];
       if (!t) return notFound();
-      var log = store.get("tbtlog", []).filter(function (e) { return e.id === t.id; }).slice(-5).reverse();
+      var log = sget("tbtlog", []).filter(function (e) { return e.id === t.id; }).slice(-5).reverse();
       return '<p><a href="#/tbt">&larr; All talks</a></p>' + pageHead("Toolbox Talk: " + t.title, "About " + t.minutes + " minutes. Read the points, then ask the question.") +
         '<div class="btn-row">' + markBtn("tbt/" + t.id) + '<button type="button" class="btn btn-sm" data-print>Print</button></div>' +
         '<div class="card"><h2>Talking points</h2><ol>' + t.points.map(li).join("") + "</ol></div>" +
-        '<div class="callout"><strong>Ask the crew</strong>' + esc(t.ask) + "</div>" +
+        '<div class="callout"><strong>Ask the crew</strong>' + esc(t.ask) + "</div>" + tbtLangHtml(t) +
         '<div class="card no-print"><h2>Attendance log</h2><form id="tbt-form"><div class="field-row"><div class="field"><label for="tb-date">Date</label><input id="tb-date" type="date" value="' + today() + '"></div>' +
         '<div class="field"><label for="tb-n">Attendees</label><input id="tb-n" type="number" inputmode="numeric" min="0" value="10"></div></div>' +
         '<div class="field"><label for="tb-by">Delivered by</label><input id="tb-by" type="text" autocomplete="name"></div>' +
@@ -496,8 +763,8 @@
 
   /* Incidents */
   views.incident = function () {
-    var near = store.get("nearmiss", []).slice().reverse();
-    var five = store.get("fivewhy", { problem: "", w: ["", "", "", "", ""], root: "" });
+    var near = sget("nearmiss", []).slice().reverse();
+    var five = sget("fivewhy", { problem: "", w: ["", "", "", "", ""], root: "" });
     return pageHead("Incident Reporting & Investigation", "Respond, preserve, notify, investigate.") +
       '<div class="callout danger"><strong>Emergency?</strong>Call 998 (ambulance), 997 (fire/rescue) or 999 (police) first. <a href="tel:998">Call 998</a> &middot; <a href="tel:997">Call 997</a> &middot; <a href="tel:999">Call 999</a></div>' +
       '<div class="card"><h2>1. Immediate response</h2><ol class="steps">' + D.incident.immediate.map(function (s, i) {
@@ -538,7 +805,8 @@
 
   /* More / Saved / Settings / Search */
   views.more = function () {
-    return pageHead("More", "Additional guides and settings.") + '<div class="card list-card">' + NAV.filter(function (n) { return n.group === "more"; }).map(function (n) {
+    var bottom = BOTTOM[ROLE()];
+    return pageHead("More", "Additional guides and settings.") + '<div class="card list-card">' + NAV.filter(function (n) { return n.id !== "more" && n.id !== "home" && bottom.indexOf(n.id) === -1; }).map(function (n) {
       return '<a class="row-link" href="#/' + n.id + '"><span aria-hidden="true">' + n.icon + '</span><span class="grow"><strong>' + esc(n.label) + '</strong></span><span class="chev" aria-hidden="true">›</span></a>';
     }).join("") + "</div>";
   };
@@ -549,13 +817,16 @@
     }).join("") + "</div>" : '<div class="empty">Nothing saved yet. Use "Save" on any guide.</div>');
   };
   views.settings = function () {
-    var t = getTheme();
-    return pageHead("Settings", "Appearance and data on this device.") +
+    var t = getTheme(), role = ROLE();
+    return pageHead("Settings", "Role, site, appearance and data on this device.") +
+      '<div class="card"><h2>Your role</h2><p class="small">New officers see a learning path and guided inspections. Senior officers see KPIs, registers and management documents. Everything stays available either way under More.</p><div class="chips" role="group" aria-label="Role">' +
+      [["new", "New officer"], ["senior", "Senior officer"]].map(function (x) { return '<button type="button" class="chip" aria-pressed="' + (role === x[0]) + '" data-role-set="' + x[0] + '">' + x[1] + "</button>"; }).join("") + "</div></div>" +
+      '<div class="card"><h2>Site</h2><p class="small">Current site: <strong>' + esc(siteName()) + '</strong>. Checklists, logs and registers are kept separately for each site.</p><div class="btn-row"><button type="button" class="btn" data-site-switch>Switch site</button><a class="btn" href="#/manage/sites">Manage sites</a></div></div>' +
       '<div class="card"><h2>Theme</h2><div class="chips" role="group" aria-label="Theme">' + THEMES.map(function (x) {
         return '<button type="button" class="chip" aria-pressed="' + (x === t) + '" data-theme-set="' + x + '">' + x.charAt(0).toUpperCase() + x.slice(1) + "</button>";
       }).join("") + "</div></div>" +
       '<div class="card"><h2>Install</h2><p class="small">Install the app for the best offline experience.</p><div class="btn-row"><button type="button" class="btn" id="install-open">Install / Add to Home Screen</button></div></div>' +
-      '<div class="card"><h2>Your data</h2><p class="small">Checklists, logs and bookmarks are stored only on this device and are not uploaded.</p><div class="btn-row"><button type="button" class="btn" id="tip-reset">Show welcome tip again</button><button type="button" class="btn btn-danger" id="wipe">Erase all saved data</button></div></div>' +
+      '<div class="card"><h2>Your data</h2><p class="small">Checklists, logs, registers, photos and bookmarks are stored only on this device and are not uploaded. Back up from the Manage area; photos are not included in the JSON backup.</p><div class="btn-row"><a class="btn" href="#/manage/export">Export and backup</a><button type="button" class="btn" id="tip-reset">Show welcome tip again</button><button type="button" class="btn btn-danger" id="wipe">Erase all saved data</button></div></div>' +
       '<div class="card"><h2>About</h2><p class="small">Version ' + esc(D.meta.version) + " &middot; content reviewed " + esc(D.meta.reviewed) + ".</p><p class=\"small muted\">" + esc(D.meta.disclaimer) + "</p></div>";
   };
 
@@ -563,7 +834,7 @@
     q = decodeURIComponent(q || "").trim();
     var terms = q.toLowerCase().split(/\s+/).filter(Boolean), res = [];
     if (terms.length) {
-      INDEX.forEach(function (it) {
+      getIndex().forEach(function (it) {
         var hay = (it.title + " " + it.text).toLowerCase(), score = 0, ok = true;
         terms.forEach(function (t) {
           if (hay.indexOf(t) === -1) ok = false;
@@ -608,6 +879,7 @@
     renderNav(p.route);
     $("#footer-disclaimer").textContent = D.meta.disclaimer;
     bind(p);
+    hydratePhotos();
     return y;
   }
   var lastHash = null;
@@ -626,6 +898,15 @@
       b.addEventListener("click", function () { toggleMark(b.getAttribute("data-mark")); render(); });
     });
     $$("[data-print]").forEach(function (b) { b.addEventListener("click", function () { window.print(); }); });
+    $$("[data-role-set]").forEach(function (b) {
+      b.addEventListener("click", function () { store.set("role", b.getAttribute("data-role-set")); render(); toast(ROLE() === "senior" ? "Senior officer mode" : "New officer mode"); });
+    });
+    $$("[data-site-switch]").forEach(function (b) { b.addEventListener("click", openSiteSwitcher); });
+    bindSiteGo(view);
+    $$("[data-tbt-lang]").forEach(function (b) {
+      b.addEventListener("click", function () { var v = b.getAttribute("data-tbt-lang"); tbtLang = tbtLang === v ? "" : v; render(); });
+    });
+    if (EXT.binders[p.route]) { EXT.binders[p.route](p); }
 
     if (p.route === "home") {
       var hs = $("#home-search");
@@ -637,27 +918,7 @@
       var sf = $("#search-form");
       if (sf) sf.addEventListener("submit", function (e) { e.preventDefault(); var q = $("#sq").value.trim(); location.hash = "#/search/" + encodeURIComponent(q); });
     }
-    if (p.route === "checklists" && p.param) {
-      bindChecklist(p.param);
-      $$("[data-export]").forEach(function (b) {
-        b.addEventListener("click", function () {
-          var c = D.checklists.filter(function (x) { return x.id === b.getAttribute("data-export"); })[0];
-          copyText(checklistSummary(c), "Summary copied");
-        });
-      });
-      $$("[data-reset]").forEach(function (b) {
-        b.addEventListener("click", function () {
-          var c = D.checklists.filter(function (x) { return x.id === b.getAttribute("data-reset"); })[0];
-          openModal('<h2>Reset checklist?</h2><p>This clears all ticks and notes for "' + esc(c.title) + '" for the current period.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-reset">Reset</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
-            $("#do-reset").addEventListener("click", function () {
-              var all = store.get("checks", {}), st = checkState(c, today());
-              delete all[st.key]; store.set("checks", all); store.del("clnotes|" + st.key);
-              closeModal(); render(); toast("Checklist reset");
-            });
-          });
-        });
-      });
-    }
+    if (p.route === "checklists" && p.param) { bindChecklist(p.param); }
     if (p.route === "tools") {
       $$("[data-tool]").forEach(function (b) { b.addEventListener("click", function () { location.hash = "#/tools/" + b.getAttribute("data-tool"); }); });
       $$("[data-cell]").forEach(function (b) {
@@ -699,9 +960,9 @@
         e.preventDefault();
         var n = parseInt($("#tb-n").value, 10);
         if (isNaN(n) || n < 0) { toast("Enter a valid attendee count", true); return; }
-        var log = store.get("tbtlog", []);
+        var log = sget("tbtlog", []);
         log.push({ id: p.param, date: $("#tb-date").value || today(), n: n, by: $("#tb-by").value.trim(), note: $("#tb-note").value.trim() });
-        if (store.set("tbtlog", log)) { toast("Attendance saved"); render(); }
+        if (sset("tbtlog", log)) { toast("Attendance saved"); render(); }
       });
     }
     if (p.route === "incident") {
@@ -710,23 +971,23 @@
         e.preventDefault();
         var desc = $("#nm-desc").value.trim();
         if (!desc) { toast("Describe what happened", true); return; }
-        var list = store.get("nearmiss", []);
+        var list = sget("nearmiss", []);
         list.push({ date: $("#nm-date").value || today(), loc: $("#nm-loc").value.trim(), desc: desc, act: $("#nm-act").value.trim(), at: nowStamp() });
-        if (store.set("nearmiss", list)) { toast("Near-miss saved"); render(); }
+        if (sset("nearmiss", list)) { toast("Near-miss saved"); render(); }
       });
       $$("[data-nm-del]").forEach(function (b) {
         b.addEventListener("click", function () {
           var i = +b.getAttribute("data-nm-del");
           openModal('<h2>Delete this entry?</h2><p>This cannot be undone.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-del">Delete</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
             $("#do-del").addEventListener("click", function () {
-              var l = store.get("nearmiss", []); l.splice(i, 1); store.set("nearmiss", l); closeModal(); render(); toast("Entry deleted");
+              var l = sget("nearmiss", []); l.splice(i, 1); sset("nearmiss", l); closeModal(); render(); toast("Entry deleted");
             });
           });
         });
       });
       var nc = $("#nm-copy");
       if (nc) nc.addEventListener("click", function () {
-        var t = store.get("nearmiss", []).map(function (e) { return e.date + " | " + (e.loc || "-") + " | " + e.desc + (e.act ? " | Action: " + e.act : ""); }).join("\n");
+        var t = sget("nearmiss", []).map(function (e) { return e.date + " | " + (e.loc || "-") + " | " + e.desc + (e.act ? " | Action: " + e.act : ""); }).join("\n");
         copyText(t, "Near-miss log copied");
       });
       var ff = $("#fw-form");
@@ -734,13 +995,13 @@
         return { problem: $("#fw-p").value, w: [0, 1, 2, 3, 4].map(function (i) { return $("#fw-" + i).value; }), root: $("#fw-r").value };
       };
       if (ff) {
-        ff.addEventListener("submit", function (e) { e.preventDefault(); if (store.set("fivewhy", readFw())) toast("5-Whys saved"); });
-        ff.addEventListener("input", function () { store.set("fivewhy", readFw()); });
+        ff.addEventListener("submit", function (e) { e.preventDefault(); if (sset("fivewhy", readFw())) toast("5-Whys saved"); });
+        ff.addEventListener("input", function () { sset("fivewhy", readFw()); });
         $("#fw-copy").addEventListener("click", function () {
           var f = readFw();
           copyText("5-WHYS ROOT CAUSE\nProblem: " + f.problem + "\n" + f.w.map(function (x, i) { return "Why " + (i + 1) + ": " + x; }).join("\n") + "\nRoot cause / actions: " + f.root, "5-Whys copied");
         });
-        $("#fw-clear").addEventListener("click", function () { store.del("fivewhy"); render(); toast("Cleared"); });
+        $("#fw-clear").addEventListener("click", function () { sdel("fivewhy"); render(); toast("Cleared"); });
       }
     }
     if (p.route === "settings") {
@@ -755,10 +1016,10 @@
       var tr = $("#tip-reset"); if (tr) tr.addEventListener("click", function () { store.set("onboarded", false); toast("Welcome tip will show on Home"); });
       var wp = $("#wipe");
       if (wp) wp.addEventListener("click", function () {
-        openModal('<h2>Erase all saved data?</h2><p>This removes checklists, notes, logs, bookmarks and settings from this device.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-wipe">Erase everything</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
+        openModal('<h2>Erase all saved data?</h2><p>This removes checklists, notes, logs, registers, photos, bookmarks and settings from this device.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-wipe">Erase everything</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
           $("#do-wipe").addEventListener("click", function () {
             try { Object.keys(localStorage).filter(function (k) { return k.indexOf("hse.") === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
-            closeModal(); applyTheme("system"); render(); toast("All data erased");
+            photoClearAll().then(function () { closeModal(); applyTheme("system"); render(); toast("All data erased"); });
           });
         });
       });
@@ -849,6 +1110,26 @@
   $("#side-theme").addEventListener("click", cycleTheme);
   applyTheme(getTheme());
   updateOnline();
+  document.addEventListener("click", function (e) {
+    var t = e.target && e.target.closest ? e.target.closest("[data-photo-pick],[data-photo-view]") : null;
+    if (!t) { return; }
+    if (t.hasAttribute("data-photo-pick")) { pickPhoto(t.getAttribute("data-photo-pick")); } else { viewPhoto(t.getAttribute("data-photo-view")); }
+  });
+  var api = {
+    $: $, $$: $$, esc: esc, today: today, toast: toast, pageHead: pageHead, li: li, store: store,
+    sget: sget, sset: sset, sdel: sdel, sgetFor: sgetFor, siteId: siteId, siteName: siteName, getSites: getSites, setSite: setSite, skey: skey,
+    copyText: copyText, download: download, markBtn: markBtn, notFound: notFound, render: render, views: views, titles: TITLES,
+    openModal: openModal, closeModal: closeModal, addDays: addDays,
+    readiness: readiness, checkState: checkState, setChecked: setChecked, setFlag: setFlag, flagDialog: flagDialog, guideHtml: guideHtml, itemRef: itemRef,
+    photoToolsHtml: photoToolsHtml, photoClearSite: photoClearSite, photoClearAll: photoClearAll,
+    getActions: getActions, saveActions: saveActions, addAction: addAction, role: ROLE,
+    bind: function (route, fn) { EXT.binders[route] = fn; },
+    addIndex: function (arr) { EXT.index = EXT.index.concat(arr); },
+    setHomeExtra: function (fn) { EXT.homeExtra = fn; }
+  };
+  if (typeof window.HSE_EXT === "function") {
+    try { window.HSE_EXT(api); } catch (err) { if (window.console) { console.error("Extension failed", err); } }
+  }
   window.addEventListener("hashchange", onRoute);
   if (!location.hash) { history.replaceState(null, "", location.pathname + location.search + "#/home"); }
   onRoute();

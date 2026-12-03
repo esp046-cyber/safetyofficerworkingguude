@@ -1,6 +1,6 @@
 /* Service worker - 2026 Dubai Safety Officer Working Guide
    Served from https://esp046-cyber.github.io/safetyofficerworkingguude/ (all URLs relative to this file). */
-const VERSION = "v2026.1.0";
+const VERSION = "v2026.2.0";
 const CACHE = "dubai-hse-guide-" + VERSION;
 
 const PRECACHE = [
@@ -10,7 +10,10 @@ const PRECACHE = [
   "./manifest.webmanifest",
   "./css/styles.css",
   "./js/app.js",
+  "./js/extras.js",
+  "./js/manage.js",
   "./assets/data.js",
+  "./assets/data-extra.js",
   "./favicon.ico",
   "./favicon.svg",
   "./apple-touch-icon.png",

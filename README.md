@@ -46,3 +46,21 @@ Edit files, then change `VERSION` in `sw.js` so installed copies fetch the new f
 ## Content disclaimer
 
 This is a field aid and does not replace official codes, authority approvals, your project HSE plan or competent-person judgement. Confirmed from official sources in November 2026: the Midday Break runs 15 June to 15 September, 12:30 PM to 3:00 PM; emergency numbers 999, 998, 997; MOHRE 600590000. Timelines for notifying MOHRE of injuries are reported as 24 or 48 hours across official pages, so confirm the current rule with MOHRE. Verify all other items against current Dubai Municipality, Dubai Civil Defense, Trakhees and MOHRE documents.
+
+
+## Version 2 additions (v2026.2.0)
+
+**Role switch (Settings or Home):** *New officer* shows a Learn tab; *Senior officer* shows a Manage tab. Everything stays reachable under More.
+
+**New officer:** first-90-days plan, guided inspection (what good looks like / if it fails), glossary, authority and escalation guide, six practice quizzes, report templates, photo evidence and defect flags on checklists.
+
+**Senior officer:** KPI calculators (LTIFR, TRIR, severity rate, near-miss ratio, YTD and 6-month trends), multi-site switching and comparison, contractor scorecards, document and expiry tracker, corrective-action register, fishbone, fault tree, incident cost estimate, audit-readiness / method statement / lift plan review checklists, HSE plan / ERP / monthly report / investigation report templates, CSV export, print-to-PDF summary, JSON backup and restore.
+
+**Both:** Dubai site-induction pack and toolbox-talk cards in Arabic, Hindi and Urdu (have a fluent speaker check wording before formal use).
+
+### Data notes
+- Everything is stored on the device. Photos live in IndexedDB (`hse-photos`), compressed to about 1280 px.
+- The JSON backup covers all `hse.*` localStorage data **but not photos**.
+- Document reminders are `.ics` calendar events (alerts 14 and 7 days before expiry). The app sends no push notifications.
+- Rate definitions and the 200,000 / 1,000,000 hour basis vary by client and authority; confirm yours.
+- Service worker cache `v2026.2.0` precaches `assets/data-extra.js`, `js/extras.js` and `js/manage.js`.

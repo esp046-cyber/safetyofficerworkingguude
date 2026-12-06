@@ -1,6 +1,6 @@
 /* Service worker - 2026 Dubai Safety Officer Working Guide
    Served from https://esp046-cyber.github.io/safetyofficerworkingguude/ (all URLs relative to this file). */
-const VERSION = "v2026.2.0";
+const VERSION = "v2026.3.0";
 const CACHE = "dubai-hse-guide-" + VERSION;
 
 const PRECACHE = [

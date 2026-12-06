@@ -44,7 +44,7 @@
         var t = localStorage.getItem("hse.theme") || "system";
         document.documentElement.setAttribute("data-theme", t);
         var dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-        document.getElementById("theme-color").setAttribute("content", dark ? "#121821" : "#f6f3ee");
+        document.getElementById("theme-color").setAttribute("content", t === "sunlight" ? "#ffffff" : dark ? "#121821" : "#f6f3ee");
       } catch (e) {}
     })();
   </script>
@@ -83,6 +83,10 @@
           <span aria-hidden="true">&#9742;</span> 999
         </a>
         <button type="button" class="icon-btn" id="theme-btn" aria-label="Change theme"></button>
+        <div class="topbar-pills">
+          <button type="button" class="pill" id="pill-site" aria-haspopup="dialog">Site</button>
+          <button type="button" class="pill" id="pill-role" aria-haspopup="dialog">Role</button>
+        </div>
       </header>
 
       <main id="main" tabindex="-1">
@@ -109,6 +113,8 @@
       <button type="button" class="btn btn-sm btn-ghost" id="install-dismiss">Not now</button>
     </div>
   </div>
+
+  <button type="button" class="fab no-print" id="fab" aria-label="Quick log: defect, near miss, stop-work, emergency numbers" aria-haspopup="dialog">+</button>
 
   <div id="modal-root"></div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

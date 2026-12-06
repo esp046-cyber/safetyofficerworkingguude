@@ -64,3 +64,23 @@ This is a field aid and does not replace official codes, authority approvals, yo
 - Document reminders are `.ics` calendar events (alerts 14 and 7 days before expiry). The app sends no push notifications.
 - Rate definitions and the 200,000 / 1,000,000 hour basis vary by client and authority; confirm yours.
 - Service worker cache `v2026.2.0` precaches `assets/data-extra.js`, `js/extras.js` and `js/manage.js`.
+
+
+## Version 3 (v2026.3.0): field usability and design polish
+
+**Field usability**
+- **RTL:** Arabic and Urdu cards (induction pack, toolbox talks) use `dir="rtl"` with logical CSS (`padding-inline`, `margin-inline`, `text-align: start`).
+- **1-tap Share:** defect logs, action register, observations, NCRs, stop-work notices, incident notices and daily reports use `navigator.share()`, with a `https://wa.me/?text=` WhatsApp fallback (offline, it copies the text instead).
+- **Photos:** compressed on the device to 1200 px / JPEG 0.78. Settings shows device storage (`navigator.storage.estimate()`). Photo thumbnails print with the action register, checklists and report templates.
+- **TPI & Lifting / Equipment** is the first document category, with presets and a TPI counter in the Expiry Tracker.
+- **Midday break banner:** automatic 15 Jun to 15 Sep, 12:30 to 15:00 GST (Asia/Dubai time, whatever the device time zone), with a preview toggle in Settings.
+- **Signature pad:** canvas sign-in (touch, pen or mouse) in Toolbox Talks and the Induction pack. Saved offline as small PNGs with the record.
+
+**Design**
+- **Themes:** Auto, Light, Dark and **Sunlight** (high-contrast, no faint grey text, larger touch targets).
+- **Bento dashboard** on Home and Manage using `@container` queries; tabular numerals throughout.
+- **Thumb zone:** header pills for Site and Role open bottom sheets; the floating **+** opens Quick Log (defect, near miss, stop-work notice, emergency numbers); sticky `X/Y checked - N defects` bar on checklists and guided inspections.
+- **Native feel:** View Transitions between tabs (skipped when the browser lacks support or reduced motion is on) and a 10 ms vibration on checklist ticks where supported.
+- Service worker cache is `v2026.3.0`.
+
+Notes: the signature pad is a convenience record, not a legally verified e-signature. Vibration is not available on iOS Safari. The WhatsApp fallback needs a connection.

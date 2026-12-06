@@ -6,7 +6,7 @@ window.HSE_DATA = (function () {
   "use strict";
 
   var meta = {
-    version: "2026.1",
+    version: "2026.3",
     reviewed: "November 2026",
     disclaimer:
       "Field-aid summary only. It does not replace the official codes, your project HSE plan, " +

@@ -216,7 +216,8 @@ window.HSE_EXT = function (A) {
         '<button type="button" class="btn" data-ins="restart">Restart</button></div></div>';
     }
     var i = IS.i, checked = st.done.indexOf(i) !== -1, isFlag = flags.indexOf(i) !== -1;
-    return U.back("#/checklists/" + id, "Back to checklist") + pageHead(c.title, "Item " + (i + 1) + " of " + n) + U.progress(Math.round(i * 100 / n), "Inspection progress") +
+    return U.back("#/checklists/" + id, "Back to checklist") + pageHead(c.title, "Item " + (i + 1) + " of " + n) +
+      '<div class="sticky-progress" role="status">' + U.progress(Math.round(i * 100 / n), "Inspection progress") + '<p class="sp-text"><strong>' + st.done.length + "/" + n + " checked</strong> &middot; " + flags.length + " defect" + (flags.length === 1 ? "" : "s") + "</p></div>" +
       '<div class="card" style="margin-top:12px"><h2 style="font-size:1.25rem">' + esc(c.items[i]) + "</h2>" +
       (checked ? '<p><span class="badge success">✔ Passed</span></p>' : isFlag ? '<p><span class="badge danger">⚑ Defect logged</span></p>' : "") +
       A.guideHtml(X.guides[c.id], true) + A.photoToolsHtml(A.itemRef(c, i)) +
@@ -296,8 +297,9 @@ window.HSE_EXT = function (A) {
       '<div class="btn-row no-print">' + A.markBtn(base + "/templates/" + t.id) + "</div>" +
       '<div class="card no-print"><h2>Details</h2><form id="tpl-form" autocomplete="off">' + t.fields.map(function (f) { return fieldHtml(f, tplValue(f, draft)); }).join("") + "</form></div>" +
       '<div class="card"><h2>Document</h2><pre class="tpl-out" id="tpl-out" tabindex="0">' + esc(tplText(t, draft)) + "</pre>" +
+      '<h3>Evidence photos</h3>' + A.photoToolsHtml(A.siteId() + "|tpl|" + t.id + "#0", true) +
       '<div class="btn-row no-print"><button type="button" class="btn btn-primary" id="tpl-copy">Copy</button><button type="button" class="btn" id="tpl-print">Print / save as PDF</button><button type="button" class="btn" id="tpl-dl">Download .txt</button><button type="button" class="btn" id="tpl-mail">Email</button>' +
-      (navigator.share ? '<button type="button" class="btn" id="tpl-share">Share</button>' : "") +
+      '<button type="button" class="btn btn-primary" id="tpl-share">Share</button>' +
       '<button type="button" class="btn" id="tpl-refresh">Refresh auto-filled fields</button><button type="button" class="btn btn-danger" id="tpl-clear">Clear draft</button></div></div>';
   };
   U.tplBinder = function (base, list, id) {
@@ -322,7 +324,7 @@ window.HSE_EXT = function (A) {
     on("#tpl-print", function () { window.print(); });
     on("#tpl-dl", function () { A.download(name + ".txt", out(), "text/plain;charset=utf-8"); });
     on("#tpl-mail", function () { window.location.href = "mailto:?subject=" + encodeURIComponent(t.title + " - " + A.siteName()) + "&body=" + encodeURIComponent(out()); });
-    on("#tpl-share", function () { navigator.share({ title: t.title, text: out() }).catch(function () {}); });
+    on("#tpl-share", function () { A.shareText(t.title + " - " + A.siteName(), out()); });
     on("#tpl-refresh", function () {
       t.fields.forEach(function (f) { if (f.auto) { delete draft[f.k]; } });
       A.sset(key, draft); A.render(); toast("Auto-filled fields refreshed");
@@ -418,7 +420,7 @@ window.HSE_EXT = function (A) {
       $$("[data-ins]").forEach(function (b) {
         b.addEventListener("click", function () {
           var act = b.getAttribute("data-ins"), i = IS.i;
-          if (act === "pass") { A.setChecked(c, i, true); A.setFlag(c, i, false); IS.i++; }
+          if (act === "pass") { A.setChecked(c, i, true); A.setFlag(c, i, false); A.buzz(); IS.i++; }
           else if (act === "skip") { IS.i++; }
           else if (act === "back") { IS.i = Math.max(0, i - 1); }
           else if (act === "restart") { IS.i = 0; }

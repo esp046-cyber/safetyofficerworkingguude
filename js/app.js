@@ -102,6 +102,7 @@
     });
   }
   function photosByRef(ref) { return ptx("readonly", function (st) { return st.index("ref").getAll(ref); }); }
+  function photoCount() { return ptx("readonly", function (st) { return st.count(); }); }
   function photoGet(id) { return ptx("readonly", function (st) { return st.get(id); }); }
   function photoPut(rec) { return ptx("readwrite", function (st) { return st.put(rec); }); }
   function photoDelete(id) { return ptx("readwrite", function (st) { return st.delete(id); }); }
@@ -124,12 +125,12 @@
     return new Promise(function (res) {
       var url = URL.createObjectURL(file), img = new Image();
       img.onload = function () {
-        var w = img.naturalWidth || 1, h = img.naturalHeight || 1, k = Math.min(1, 1280 / Math.max(w, h));
+        var w = img.naturalWidth || 1, h = img.naturalHeight || 1, k = Math.min(1, 1200 / Math.max(w, h));
         var cv = document.createElement("canvas");
         cv.width = Math.max(1, Math.round(w * k)); cv.height = Math.max(1, Math.round(h * k));
         cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
         URL.revokeObjectURL(url);
-        if (cv.toBlob) { cv.toBlob(function (b) { res(b || file); }, "image/jpeg", 0.72); } else { res(file); }
+        if (cv.toBlob) { cv.toBlob(function (b) { res(b || file); }, "image/jpeg", 0.78); } else { res(file); }
       };
       img.onerror = function () { URL.revokeObjectURL(url); res(null); };
       img.src = url;
@@ -149,18 +150,18 @@
     };
     inp.click();
   }
-  function photoToolsHtml(ref) {
-    return '<div class="item-tools"><button type="button" class="btn btn-sm no-print" data-photo-pick="' + esc(ref) + '">📷 Add photo</button><div class="thumbs" data-thumbs="' + esc(ref) + '"></div></div>';
+  function photoToolsHtml(ref, flat) {
+    return '<div class="item-tools' + (flat ? " flat" : "") + '"><button type="button" class="btn btn-sm no-print" data-photo-pick="' + esc(ref) + '">📷 Add photo</button><div class="thumbs" data-thumbs="' + esc(ref) + '"></div></div>';
   }
   var objUrls = [];
   function hydratePhotos() {
     var boxes = $$("[data-thumbs]");
     if (!boxes.length || !window.indexedDB) { return; }
+    objUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
+    objUrls = [];
     boxes.forEach(function (box) {
       photosByRef(box.getAttribute("data-thumbs")).then(function (list) {
         if (!document.body.contains(box)) { return; }
-        objUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
-        objUrls = [];
         box.innerHTML = (list || []).sort(function (a, b) { return a.at < b.at ? -1 : 1; }).map(function (p) {
           var u = URL.createObjectURL(p.blob); objUrls.push(u);
           return '<button type="button" class="thumb" data-photo-view="' + esc(p.id) + '" aria-label="View evidence photo"><img src="' + u + '" alt="Evidence photo"></button>';
@@ -195,10 +196,10 @@
 
   /* ---------- Modal ---------- */
   var lastFocus = null;
-  function openModal(html, onReady) {
+  function openModal(html, onReady, cls) {
     lastFocus = document.activeElement;
     var root = $("#modal-root");
-    root.innerHTML = '<div class="modal-back" id="modal-back"><div class="modal" role="dialog" aria-modal="true" tabindex="-1">' + html + "</div></div>";
+    root.innerHTML = '<div class="modal-back' + (cls ? " " + cls : "") + '" id="modal-back"><div class="modal" role="dialog" aria-modal="true" tabindex="-1">' + html + "</div></div>";
     var m = $(".modal", root);
     m.focus();
     $("#modal-back").addEventListener("click", function (e) { if (e.target.id === "modal-back") closeModal(); });
@@ -213,9 +214,11 @@
     if (lastFocus && lastFocus.focus) lastFocus.focus();
   }
 
+  function openSheet(html, onReady) { openModal('<div class="sheet-handle" aria-hidden="true"></div>' + html, onReady, "sheet"); }
+
   /* ---------- Theme ---------- */
-  var THEMES = ["system", "light", "dark"];
-  var THEME_ICON = { system: "Auto", light: "Light", dark: "Dark" };
+  var THEMES = ["system", "light", "dark", "sunlight"];
+  var THEME_ICON = { system: "Auto", light: "Light", dark: "Dark", sunlight: "Sun" };
   function getTheme() {
     try { var t = localStorage.getItem("hse.theme"); return THEMES.indexOf(t) !== -1 ? t : "system"; } catch (e) { return "system"; }
   }
@@ -223,7 +226,7 @@
   function applyTheme(t) {
     document.documentElement.setAttribute("data-theme", t);
     var dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    $("#theme-color").setAttribute("content", dark ? "#121821" : "#f6f3ee");
+    $("#theme-color").setAttribute("content", t === "sunlight" ? "#ffffff" : dark ? "#121821" : "#f6f3ee");
     var label = "Theme: " + t + ". Tap to change.";
     ["#theme-btn", "#side-theme"].forEach(function (s) {
       var b = $(s); if (!b) return;
@@ -403,8 +406,189 @@
       (tbtLang && tr[tbtLang] ? '<ol class="lang-list' + (rtl ? " rtl" : "") + '" lang="' + tbtLang + '"' + (rtl ? ' dir="rtl"' : "") + ">" + tr[tbtLang].map(li).join("") + "</ol>" : '<p class="small muted" style="margin:8px 0 0">Choose a language to show the points.</p>') + "</div>";
   }
 
+  /* ---------- v2026.3 field helpers ---------- */
+  function buzz() { try { if (navigator.vibrate) { navigator.vibrate(10); } } catch (e) {} }
+  function shareText(title, text) {
+    function wa() {
+      if (!navigator.onLine) { copyText(text, "Offline: summary copied. Paste it into WhatsApp or email."); return; }
+      window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank", "noopener");
+    }
+    if (navigator.share) {
+      navigator.share({ title: title, text: text }).catch(function (e) { if (!e || e.name !== "AbortError") { wa(); } });
+    } else { wa(); }
+  }
+  function actionText(a) {
+    return ["DEFECT / ACTION - " + siteName(), "Date: " + (a.opened || today()), "Severity: " + (a.sev || "Medium"), "Issue: " + a.title,
+      a.src ? "Source: " + a.src : "", "Owner: " + (a.owner || "not assigned"), "Due: " + (a.due || "not set"), "Status: " + (a.status || "Open")].filter(Boolean).join("\n");
+  }
+
+  /* Midday break banner (UAE: 15 Jun to 15 Sep, 12:30 to 15:00 GST) */
+  function gstNow() {
+    var o = {};
+    new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(new Date()).forEach(function (p) { o[p.type] = +p.value; });
+    return { m: o.month, d: o.day, mins: o.hour * 60 + o.minute };
+  }
+  function middayLive() {
+    var prev = store.get("middayPreview", false), g = gstNow();
+    var season = (g.m > 6 || (g.m === 6 && g.d >= 15)) && (g.m < 9 || (g.m === 9 && g.d <= 15));
+    if (!season && !prev) { return null; }
+    var mins = prev ? 13 * 60 : g.mins, S = 750, E = 900;
+    var ph = mins < S ? "before" : mins < E ? "now" : "after";
+    return { phase: ph, left: ph === "before" ? S - mins : E - mins, preview: prev };
+  }
+  function fmtLeft(m) { var h = Math.floor(m / 60), r = m % 60; return (h ? h + " h " : "") + r + " min"; }
+  function middayBanner() {
+    var m = middayLive();
+    if (!m) { return ""; }
+    var tag = m.preview ? " (preview)" : "";
+    var cls = m.phase === "now" ? "danger" : m.phase === "before" ? "warn" : "tip";
+    var msg = m.phase === "now" ? "<strong>⛔ Midday break in force" + tag + "</strong>No work in direct sun or open areas until 3:00 PM GST. " + fmtLeft(m.left) + " remaining." :
+      m.phase === "before" ? "<strong>☀ Midday break today" + tag + "</strong>No outdoor work in direct sun 12:30 PM to 3:00 PM GST. Starts in " + fmtLeft(m.left) + ". Plan shade, water and shifts now." :
+        "<strong>✔ Midday break over for today" + tag + "</strong>The ban runs 12:30 PM to 3:00 PM GST until 15 September.";
+    return '<div class="callout ' + cls + '" id="midday-banner" role="status">' + msg + "</div>";
+  }
+
+  /* Bento dashboard tiles */
+  function homeCounts() {
+    var t = today(), m = t.slice(0, 7), lim = addDays(t, 30), exp = 0, soon = 0;
+    var open = getActions().filter(function (a) { return a.status !== "Closed"; });
+    var over = open.filter(function (a) { return a.due && a.due < t; }).length;
+    sget("docs", []).forEach(function (d) { if (!d.exp) { return; } if (d.exp < t) { exp++; } else if (d.exp <= lim) { soon++; } });
+    var nm = sget("nearmiss", []).filter(function (e) { return String(e.date).slice(0, 7) === m; }).length;
+    return { open: open.length, overdue: over, exp: exp, soon: soon, nm: nm, ready: readiness() };
+  }
+  function bentoHtml() {
+    var c = homeCounts(), r = c.ready;
+    var status = r.pct >= 90 ? ["success", "✔ Ready", "Daily checks nearly complete."] :
+      r.pct >= 40 ? ["warning", "◔ In progress", "Finish today's daily checklists."] : ["danger", "✖ Not started", "Daily checks have not been completed yet."];
+    function tile(href, v, l, tone) { return '<a class="mtile' + (tone ? " t-" + tone : "") + '" href="#/' + href + '"><span class="v">' + v + '</span><span class="l">' + l + "</span></a>"; }
+    return '<div class="bento"><div class="bento-grid"><div class="hero-tile"><div class="readiness">' +
+      '<div class="ring" style="--p:' + r.pct + '" role="img" aria-label="' + r.pct + ' percent complete"><span>' + r.pct + "%</span></div>" +
+      '<div><span class="badge ' + status[0] + '">' + status[1] + '</span><p class="small muted" style="margin:8px 0">' + status[2] + " " + r.done + " of " + r.total + ' items done today.</p>' +
+      '<a class="btn btn-sm btn-primary" href="#/checklists">Open checklists</a></div></div></div>' +
+      '<div class="tiles">' + tile("manage/actions", c.open, "Open actions", "") + tile("manage/actions", c.overdue, "Overdue actions", c.overdue ? "danger" : "") +
+      tile("manage/docs", c.exp + c.soon, "Documents to renew", c.exp ? "danger" : c.soon ? "warning" : "") + tile("incident", c.nm, "Near misses this month", "") + "</div></div></div>";
+  }
+
+  /* Quick-log bottom sheet */
+  function openQuickLog() {
+    openSheet('<h2>Quick log</h2><div class="qlog-grid">' +
+      '<button type="button" class="qlog-btn" data-ql="defect"><span class="qi" aria-hidden="true">⚑</span>Log defect</button>' +
+      '<button type="button" class="qlog-btn" data-ql="nm"><span class="qi" aria-hidden="true">⚠</span>Near miss</button>' +
+      '<button type="button" class="qlog-btn" data-ql="stop"><span class="qi" aria-hidden="true">⛔</span>Stop-work notice</button>' +
+      '<button type="button" class="qlog-btn" data-ql="sos"><span class="qi" aria-hidden="true">☎</span>Emergency numbers</button></div>' +
+      '<div class="btn-row"><button type="button" class="btn" data-close>Close</button></div>', function (m) {
+      $$("[data-ql]", m).forEach(function (b) {
+        b.addEventListener("click", function () {
+          var k = b.getAttribute("data-ql");
+          if (k === "defect") { quickDefect(); } else if (k === "nm") { quickNearMiss(); }
+          else if (k === "stop") { closeModal(); location.hash = "#/learn/templates/stopwork"; } else { quickSos(); }
+        });
+      });
+    });
+  }
+  function quickDefect() {
+    openSheet('<h2>Log defect</h2><form id="qd-form"><div class="field"><label for="qd-t">What is wrong?</label><textarea id="qd-t" required></textarea></div>' +
+      '<div class="field"><label for="qd-l">Location</label><input id="qd-l" type="text" autocomplete="off"></div>' +
+      '<div class="field-row"><div class="field"><label for="qd-s">Severity</label><select id="qd-s"><option>Low</option><option selected>Medium</option><option>High</option></select></div><div class="field"><label for="qd-d">Due date</label><input id="qd-d" type="date" value="' + addDays(today(), 7) + '"></div></div>' +
+      '<div class="field"><label for="qd-o">Action owner</label><input id="qd-o" type="text" autocomplete="off"></div>' +
+      '<div class="btn-row"><button type="submit" class="btn btn-primary">Save to action register</button><button type="button" class="btn" data-close>Cancel</button></div></form>', function () {
+      $("#qd-t").focus();
+      $("#qd-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        var t = $("#qd-t").value.trim(); if (!t) { toast("Describe the defect", true); return; }
+        var l = $("#qd-l").value.trim();
+        addAction({ title: t, sev: $("#qd-s").value, due: $("#qd-d").value, owner: $("#qd-o").value.trim(), src: "Quick log" + (l ? " - " + l : "") });
+        closeModal(); toast("Defect added to the action register"); render();
+      });
+    });
+  }
+  function quickNearMiss() {
+    openSheet('<h2>Log near miss</h2><form id="qn-form"><div class="field-row"><div class="field"><label for="qn-d">Date</label><input id="qn-d" type="date" value="' + today() + '"></div><div class="field"><label for="qn-l">Location</label><input id="qn-l" type="text" autocomplete="off"></div></div>' +
+      '<div class="field"><label for="qn-t">What happened?</label><textarea id="qn-t" required></textarea></div><div class="field"><label for="qn-a">Immediate action</label><textarea id="qn-a"></textarea></div>' +
+      '<div class="btn-row"><button type="submit" class="btn btn-primary">Save near miss</button><button type="button" class="btn" data-close>Cancel</button></div></form>', function () {
+      $("#qn-t").focus();
+      $("#qn-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        var t = $("#qn-t").value.trim(); if (!t) { toast("Describe what happened", true); return; }
+        var l = sget("nearmiss", []); l.push({ date: $("#qn-d").value || today(), loc: $("#qn-l").value.trim(), desc: t, act: $("#qn-a").value.trim(), at: nowStamp() });
+        if (sset("nearmiss", l)) { closeModal(); toast("Near miss saved"); render(); }
+      });
+    });
+  }
+  function quickSos() {
+    openSheet('<h2>Emergency numbers</h2><div class="stack">' + D.emergency.map(function (e) {
+      return '<a class="btn btn-block sos-row tone-' + esc(e.tone) + '" href="tel:' + esc(e.number) + '"><strong>' + esc(e.number) + "</strong> &nbsp;" + esc(e.name) + '<br><span class="small">' + esc(e.note) + "</span></a>";
+    }).join("") + '</div><div class="btn-row"><button type="button" class="btn" data-close>Close</button></div>');
+  }
+  function openRoleSheet() {
+    var role = ROLE();
+    openSheet('<h2>Your role</h2><div class="stack">' + [["new", "New officer", "Learning path, guided inspections, quizzes"], ["senior", "Senior officer", "KPIs, registers, contractors, management documents"]].map(function (x) {
+      return '<button type="button" class="btn btn-block sheet-opt' + (role === x[0] ? " btn-primary" : "") + '" data-role-pick="' + x[0] + '" aria-pressed="' + (role === x[0]) + '"><span><strong>' + x[1] + '</strong><br><span class="small">' + x[2] + "</span></span></button>";
+    }).join("") + '</div><div class="btn-row"><button type="button" class="btn" data-close>Close</button></div>', function (m) {
+      $$("[data-role-pick]", m).forEach(function (b) {
+        b.addEventListener("click", function () { store.set("role", b.getAttribute("data-role-pick")); closeModal(); render(); toast(ROLE() === "senior" ? "Senior officer mode" : "New officer mode"); });
+      });
+    });
+  }
+  function renderPills() {
+    var s = $("#pill-site"), r = $("#pill-role"), rn = ROLE() === "senior" ? "Senior officer" : "New officer";
+    if (s) { s.textContent = "📍 " + siteName() + " ▾"; s.setAttribute("aria-label", "Site: " + siteName() + ". Open site switcher."); }
+    if (r) { r.textContent = "👤 " + rn + " ▾"; r.setAttribute("aria-label", "Role: " + rn + ". Change role."); }
+  }
+  function setTopbarH() { var t = $(".topbar"); if (t) { document.documentElement.style.setProperty("--topbar-h", t.offsetHeight + "px"); } }
+
+  /* Signature pad (touch, pen or mouse; saved as small PNGs) */
+  var SIGN = {};
+  function signHtml(ctx) {
+    return '<div class="sign-box no-print" data-sign="' + ctx + '"><h3>Attendee sign-in</h3>' +
+      '<div class="field"><label for="sg-n-' + ctx + '">Name</label><input id="sg-n-' + ctx + '" type="text" maxlength="60" autocomplete="off" data-sign-name></div>' +
+      '<canvas class="sign-canvas" width="480" height="160" data-sign-canvas role="img" aria-label="Signature pad. Draw your signature with a finger or mouse."></canvas>' +
+      '<div class="btn-row"><button type="button" class="btn btn-sm" data-sign-clear>Clear pad</button><button type="button" class="btn btn-sm btn-primary" data-sign-add>Add signature</button></div>' +
+      '<div class="sign-list" data-sign-list></div></div>';
+  }
+  function signTake(ctx) { var l = SIGN[ctx] || []; SIGN[ctx] = []; return l; }
+  function signedHtml(list) {
+    if (!list || !list.length) { return ""; }
+    return '<div class="sign-list">' + list.map(function (s) { return '<span class="sign-item"><img src="' + esc(s.sig) + '" alt="Signature of ' + esc(s.name) + '"><span class="small">' + esc(s.name) + "</span></span>"; }).join("") + "</div>";
+  }
+  function bindSigns() {
+    $$("[data-sign]").forEach(function (box) {
+      var key = box.getAttribute("data-sign"), cv = $("[data-sign-canvas]", box), g = cv.getContext("2d"), nameEl = $("[data-sign-name]", box), drawing = false, drawn = false;
+      function reset() { g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.strokeStyle = "#111"; g.lineWidth = 3; g.lineCap = "round"; g.lineJoin = "round"; drawn = false; }
+      function pt(e) { var r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; }
+      function list() {
+        var l = SIGN[key] || [], el = $("[data-sign-list]", box);
+        el.innerHTML = l.map(function (s, i) {
+          return '<span class="sign-item"><img src="' + esc(s.sig) + '" alt="Signature of ' + esc(s.name) + '"><span class="small">' + esc(s.name) + '</span><button type="button" class="btn btn-sm btn-ghost" data-sign-rm="' + i + '" aria-label="Remove signature of ' + esc(s.name) + '">Remove</button></span>';
+        }).join("");
+        $$("[data-sign-rm]", box).forEach(function (b) { b.addEventListener("click", function () { SIGN[key].splice(+b.getAttribute("data-sign-rm"), 1); list(); }); });
+      }
+      function add() {
+        var n = nameEl.value.trim();
+        if (!n) { toast("Enter the attendee's name", true); nameEl.focus(); return; }
+        if (!drawn) { toast("Sign in the box first", true); return; }
+        (SIGN[key] = SIGN[key] || []).push({ name: n, sig: cv.toDataURL("image/png") });
+        nameEl.value = ""; reset(); list(); toast("Signature added");
+      }
+      reset();
+      cv.addEventListener("pointerdown", function (e) {
+        e.preventDefault(); drawing = true;
+        try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+        var p = pt(e); g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(p[0] + 0.1, p[1]); g.stroke(); drawn = true;
+      });
+      cv.addEventListener("pointermove", function (e) { if (!drawing) { return; } var p = pt(e); g.lineTo(p[0], p[1]); g.stroke(); });
+      ["pointerup", "pointercancel"].forEach(function (n) { cv.addEventListener(n, function () { drawing = false; }); });
+      $("[data-sign-clear]", box).addEventListener("click", reset);
+      $("[data-sign-add]", box).addEventListener("click", add);
+      nameEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); add(); } });
+      list();
+    });
+  }
+
   function openSiteSwitcher() {
-    openModal('<h2>Switch site</h2><p class="small muted">Each site keeps its own checklists, logs, actions and documents.</p><div class="stack">' + getSites().map(function (x) {
+    openSheet('<h2>Switch site</h2><p class="small muted">Each site keeps its own checklists, logs, actions and documents.</p><div class="stack">' + getSites().map(function (x) {
       return '<button type="button" class="btn btn-block' + (x.id === siteId() ? " btn-primary" : "") + '" data-site-go="' + esc(x.id) + '">' + esc(x.name) + (x.id === siteId() ? " (current)" : "") + "</button>";
     }).join("") + '</div><div class="btn-row"><a class="btn" href="#/manage/sites" data-close>Add or manage sites</a><button type="button" class="btn" data-close>Close</button></div>', function (m) { bindSiteGo(m); });
   }
@@ -431,13 +615,10 @@
       '<form id="home-search" role="search"><label for="q" class="visually-hidden">Search all guides</label>' +
       '<input id="q" type="search" placeholder="Search guides, permits, checklists&hellip;" autocomplete="off"></form></div></section>';
 
-    h += '<div class="role-bar no-print"><div class="chips" role="group" aria-label="Your role">' +
-      [["new", "New officer"], ["senior", "Senior officer"]].map(function (x) {
-        return '<button type="button" class="chip" aria-pressed="' + (role === x[0]) + '" data-role-set="' + x[0] + '">' + x[1] + "</button>";
-      }).join("") + '</div><button type="button" class="btn btn-sm" data-site-switch aria-label="Switch site. Current site: ' + esc(siteName()) + '">Site: ' + esc(siteName()) + " ▾</button></div>";
+    h += middayBanner();
 
     if (firstRun) {
-      h += '<div class="callout tip" id="onboard"><div><strong>Quick tip</strong>Pick <em>New officer</em> for a learning path and guided inspections, or <em>Senior officer</em> for KPIs, registers and management documents. You can switch any time. Emergency numbers are always at the top, and everything works offline and is saved on this device.</div>' +
+      h += '<div class="callout tip" id="onboard"><div><strong>Quick tip</strong>Tap the role pill at the top to choose <em>New officer</em> (learning path, guided inspections) or <em>Senior officer</em> (KPIs, registers, management documents), and the site pill to switch sites. The + button logs a defect or near miss in one tap. Emergency numbers are always at the top, and everything works offline and is saved on this device.</div>' +
         '<button type="button" class="btn btn-sm" id="onboard-ok">Got it</button></div>';
     }
 
@@ -447,10 +628,7 @@
           '<span class="n">' + esc(e.number) + '</span><span class="t">' + esc(e.name) + '</span><span class="d">' + esc(e.note) + "</span></a>";
       }).join("") + "</div>";
 
-    h += '<div class="section-title"><h2>Daily safety readiness</h2></div><div class="card"><div class="readiness">' +
-      '<div class="ring" style="--p:' + r.pct + '" role="img" aria-label="' + r.pct + ' percent complete"><span>' + r.pct + "%</span></div>" +
-      '<div><span class="badge ' + status[0] + '">' + status[1] + "</span><p class=\"small muted\" style=\"margin:8px 0 0\">" + status[2] + " " + r.done + " of " + r.total + " items done today.</p>" +
-      '<a class="btn btn-sm btn-primary" href="#/checklists">Open checklists</a></div></div></div>';
+    h += '<div class="section-title"><h2>Daily safety readiness</h2></div>' + bentoHtml();
 
     if (EXT.homeExtra) {
       try { h += EXT.homeExtra(role); } catch (e) { if (window.console) { console.error(e); } }
@@ -541,14 +719,14 @@
       if (!c) { return notFound(); }
       var X = window.HSE_X, st = checkState(c, d), flags = flagsFor(c), pct = Math.round(st.done.length / c.items.length * 100);
       var h = '<p><a href="#/checklists">&larr; All checklists</a></p>' + pageHead(c.title, c.freq + " checklist - " + siteName()) +
-        '<div class="card"><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '" aria-label="Progress"><div style="width:' + pct + '%"></div></div>' +
-        '<p class="small" style="margin:8px 0 0"><strong id="cl-count">' + st.done.length + " of " + c.items.length + "</strong> complete (" + pct + "%)" + (flags.length ? " &middot; " + flags.length + " defect" + (flags.length === 1 ? "" : "s") + " logged" : "") + "</p></div>" +
+        '<div class="sticky-progress" role="status"><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '" aria-label="Progress"><div style="width:' + pct + '%"></div></div>' +
+        '<p class="sp-text"><strong id="cl-count">' + st.done.length + "/" + c.items.length + " checked</strong> &middot; " + flags.length + " defect" + (flags.length === 1 ? "" : "s") + "</p></div>" +
         (X && X.guides ? guideHtml(X.guides[c.id], false) : "") +
         '<div class="btn-row no-print"><a class="btn btn-sm btn-primary" href="#/learn/inspect/' + c.id + '">Guided inspection</a></div>' +
         '<div class="card" id="cl-items">' + c.items.map(function (it, i) {
           var on = st.done.indexOf(i) !== -1, fl = flags.indexOf(i) !== -1;
           return '<div class="check-row"><label class="check-item' + (on ? " done" : "") + '"><input type="checkbox" data-i="' + i + '"' + (on ? " checked" : "") + "><span>" + esc(it) + "</span></label>" +
-            '<div class="item-tools-row">' + (fl ? '<span class="badge danger">⚑ Defect logged</span><button type="button" class="btn btn-sm btn-ghost no-print" data-unflag="' + i + '">Clear flag</button>' : '<button type="button" class="btn btn-sm no-print" data-flag="' + i + '">⚑ Log defect</button>') + "</div>" +
+            '<div class="item-tools-row">' + (fl ? '<span class="badge danger">⚑ Defect logged</span><button type="button" class="btn btn-sm no-print" data-share-flag="' + i + '">Share</button><button type="button" class="btn btn-sm btn-ghost no-print" data-unflag="' + i + '">Clear flag</button>' : '<button type="button" class="btn btn-sm no-print" data-flag="' + i + '">⚑ Log defect</button>') + "</div>" +
             photoToolsHtml(itemRef(c, i)) + "</div>";
         }).join("") + "</div>" +
         '<div class="field no-print"><label for="cl-notes">Notes / findings</label><textarea id="cl-notes" placeholder="Record defects, actions and responsible persons">' + esc(sget("clnotes|" + st.key, "")) + "</textarea></div>" +
@@ -581,13 +759,20 @@
       cb.addEventListener("change", function () {
         var i = Number(cb.getAttribute("data-i"));
         setChecked(c, i, cb.checked);
-        if (cb.checked) { setFlag(c, i, false); }
+        if (cb.checked) { setFlag(c, i, false); buzz(); }
         render();
         var el = $("#cl-items input[data-i='" + i + "']"); if (el) { el.focus(); }
       });
     });
     $$("[data-flag]").forEach(function (b) { b.addEventListener("click", function () { flagDialog(c, Number(b.getAttribute("data-flag"))); }); });
     $$("[data-unflag]").forEach(function (b) { b.addEventListener("click", function () { setFlag(c, Number(b.getAttribute("data-unflag")), false); render(); toast("Flag cleared. The action stays in the register."); }); });
+    $$("[data-share-flag]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var i = Number(b.getAttribute("data-share-flag")), ref = itemRef(c, i);
+        var a = getActions().filter(function (x) { return x.ref === ref; }).pop() || { title: c.items[i], src: c.title, status: "Open" };
+        shareText("Defect - " + siteName(), actionText(a));
+      });
+    });
     var notes = $("#cl-notes");
     if (notes) { notes.addEventListener("input", function () { sset("clnotes|" + checkState(c, today()).key, notes.value); }); }
     $$("[data-export]").forEach(function (b) { b.addEventListener("click", function () { copyText(checklistSummary(c), "Summary copied"); }); });
@@ -750,9 +935,9 @@
         '<div class="field"><label for="tb-n">Attendees</label><input id="tb-n" type="number" inputmode="numeric" min="0" value="10"></div></div>' +
         '<div class="field"><label for="tb-by">Delivered by</label><input id="tb-by" type="text" autocomplete="name"></div>' +
         '<div class="field"><label for="tb-note">Notes / questions raised</label><textarea id="tb-note"></textarea></div>' +
-        '<button type="submit" class="btn btn-primary">Save attendance</button></form>' +
+        signHtml("tbt") + '<button type="submit" class="btn btn-primary">Save attendance</button></form>' +
         '<div class="section-title"><h3>Recent records</h3></div>' + (log.length ? log.map(function (e) {
-          return '<div class="log-entry"><header><strong>' + esc(e.date) + "</strong><span>" + esc(e.n) + " attendees</span></header><div class=\"small\">By " + esc(e.by || "n/a") + (e.note ? " &middot; " + esc(e.note) : "") + "</div></div>";
+          return '<div class="log-entry"><header><strong>' + esc(e.date) + "</strong><span>" + esc(e.n) + " attendees</span></header><div class=\"small\">By " + esc(e.by || "n/a") + (e.note ? " &middot; " + esc(e.note) : "") + "</div>" + signedHtml(e.sigs) + "</div>";
         }).join("") : '<div class="empty">No records saved for this talk yet.</div>') + "</div>";
     }
     return pageHead("Toolbox Talks", "Ready 5-minute talks with attendance notes saved on this device.") +
@@ -822,9 +1007,11 @@
       '<div class="card"><h2>Your role</h2><p class="small">New officers see a learning path and guided inspections. Senior officers see KPIs, registers and management documents. Everything stays available either way under More.</p><div class="chips" role="group" aria-label="Role">' +
       [["new", "New officer"], ["senior", "Senior officer"]].map(function (x) { return '<button type="button" class="chip" aria-pressed="' + (role === x[0]) + '" data-role-set="' + x[0] + '">' + x[1] + "</button>"; }).join("") + "</div></div>" +
       '<div class="card"><h2>Site</h2><p class="small">Current site: <strong>' + esc(siteName()) + '</strong>. Checklists, logs and registers are kept separately for each site.</p><div class="btn-row"><button type="button" class="btn" data-site-switch>Switch site</button><a class="btn" href="#/manage/sites">Manage sites</a></div></div>' +
-      '<div class="card"><h2>Theme</h2><div class="chips" role="group" aria-label="Theme">' + THEMES.map(function (x) {
+      '<div class="card"><h2>Theme</h2><p class="small">Sunlight mode is a high-contrast theme for direct outdoor glare, with bigger touch targets.</p><div class="chips" role="group" aria-label="Theme">' + THEMES.map(function (x) {
         return '<button type="button" class="chip" aria-pressed="' + (x === t) + '" data-theme-set="' + x + '">' + x.charAt(0).toUpperCase() + x.slice(1) + "</button>";
       }).join("") + "</div></div>" +
+      '<div class="card"><h2>Midday break banner</h2><p class="small">From 15 June to 15 September the Home page shows the 12:30 to 3:00 PM GST status automatically. Turn on the preview to see how it looks out of season.</p><div class="chips" role="group" aria-label="Midday banner preview"><button type="button" class="chip" aria-pressed="' + store.get("middayPreview", false) + '" data-midday-preview>Preview banner: ' + (store.get("middayPreview", false) ? "On" : "Off") + "</button></div></div>" +
+      '<div class="card"><h2>Device storage</h2><p class="small" id="storage-meter" aria-live="polite">Checking storage&hellip;</p><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Storage used" id="storage-prog"><div id="storage-bar" style="width:1%"></div></div><p class="small muted">Photos are compressed to 1200 px before saving. Delete photos you no longer need to free space.</p></div>' +
       '<div class="card"><h2>Install</h2><p class="small">Install the app for the best offline experience.</p><div class="btn-row"><button type="button" class="btn" id="install-open">Install / Add to Home Screen</button></div></div>' +
       '<div class="card"><h2>Your data</h2><p class="small">Checklists, logs, registers, photos and bookmarks are stored only on this device and are not uploaded. Back up from the Manage area; photos are not included in the JSON backup.</p><div class="btn-row"><a class="btn" href="#/manage/export">Export and backup</a><button type="button" class="btn" id="tip-reset">Show welcome tip again</button><button type="button" class="btn btn-danger" id="wipe">Erase all saved data</button></div></div>' +
       '<div class="card"><h2>About</h2><p class="small">Version ' + esc(D.meta.version) + " &middot; content reviewed " + esc(D.meta.reviewed) + ".</p><p class=\"small muted\">" + esc(D.meta.disclaimer) + "</p></div>";
@@ -880,16 +1067,27 @@
     $("#footer-disclaimer").textContent = D.meta.disclaimer;
     bind(p);
     hydratePhotos();
+    renderPills(); setTopbarH();
     return y;
   }
   var lastHash = null;
   function onRoute() {
-    var h = location.hash;
-    var sameRoute = lastHash !== null && lastHash.split("/")[1] === h.split("/")[1] && lastHash.split("/")[2] === h.split("/")[2];
-    var y = window.scrollY;
-    render();
-    if (sameRoute) window.scrollTo(0, y); else { window.scrollTo(0, 0); var m = $("#main"); if (m && lastHash !== null) m.focus({ preventScroll: true }); }
+    var h = location.hash, prev = lastHash;
+    var sameRoute = prev !== null && prev.split("/")[1] === h.split("/")[1] && prev.split("/")[2] === h.split("/")[2];
+    var tabChange = prev !== null && prev.split("/")[1] !== h.split("/")[1];
     lastHash = h;
+    function go() {
+      var y = window.scrollY;
+      render();
+      if (sameRoute) { window.scrollTo(0, y); } else { window.scrollTo(0, 0); var m = $("#main"); if (m && prev !== null) { m.focus({ preventScroll: true }); } }
+    }
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (tabChange && document.startViewTransition && !reduce) {
+      try {
+        var vt = document.startViewTransition(go);
+        ["ready", "finished", "updateCallbackDone"].forEach(function (k) { if (vt && vt[k] && vt[k].catch) { vt[k].catch(function () {}); } });
+      } catch (e) { go(); }
+    } else { go(); }
   }
 
   /* ---------- Event binding per view ---------- */
@@ -903,6 +1101,7 @@
     });
     $$("[data-site-switch]").forEach(function (b) { b.addEventListener("click", openSiteSwitcher); });
     bindSiteGo(view);
+    bindSigns();
     $$("[data-tbt-lang]").forEach(function (b) {
       b.addEventListener("click", function () { var v = b.getAttribute("data-tbt-lang"); tbtLang = tbtLang === v ? "" : v; render(); });
     });
@@ -961,7 +1160,7 @@
         var n = parseInt($("#tb-n").value, 10);
         if (isNaN(n) || n < 0) { toast("Enter a valid attendee count", true); return; }
         var log = sget("tbtlog", []);
-        log.push({ id: p.param, date: $("#tb-date").value || today(), n: n, by: $("#tb-by").value.trim(), note: $("#tb-note").value.trim() });
+        log.push({ id: p.param, date: $("#tb-date").value || today(), n: n, by: $("#tb-by").value.trim(), note: $("#tb-note").value.trim(), sigs: signTake("tbt") });
         if (sset("tbtlog", log)) { toast("Attendance saved"); render(); }
       });
     }
@@ -1005,6 +1204,21 @@
       }
     }
     if (p.route === "settings") {
+      var mp = $("[data-midday-preview]");
+      if (mp) { mp.addEventListener("click", function () { store.set("middayPreview", !store.get("middayPreview", false)); render(); }); }
+      var sm = $("#storage-meter");
+      if (sm) {
+        if (navigator.storage && navigator.storage.estimate) {
+          navigator.storage.estimate().then(function (e) {
+            var used = e.usage || 0, quota = e.quota || 0, pct = quota ? Math.min(100, Math.round(used * 100 / quota)) : 0;
+            return photoCount().catch(function () { return 0; }).then(function (n) {
+              if (!document.body.contains(sm)) { return; }
+              sm.innerHTML = "<strong>" + (used / 1048576).toFixed(1) + " MB</strong> used of about " + Math.round(quota / 1048576).toLocaleString("en-US") + " MB available (" + pct + "%). " + n + " evidence photo" + (n === 1 ? "" : "s") + " saved.";
+              $("#storage-bar").style.width = Math.max(pct, 1) + "%"; $("#storage-prog").setAttribute("aria-valuenow", pct);
+            });
+          }).catch(function () { sm.textContent = "Storage estimate is not available on this device."; });
+        } else { sm.textContent = "Storage estimate is not available in this browser."; }
+      }
       $$("[data-theme-set]").forEach(function (b) {
         b.addEventListener("click", function () {
           var t = b.getAttribute("data-theme-set");
@@ -1121,6 +1335,7 @@
     copyText: copyText, download: download, markBtn: markBtn, notFound: notFound, render: render, views: views, titles: TITLES,
     openModal: openModal, closeModal: closeModal, addDays: addDays,
     readiness: readiness, checkState: checkState, setChecked: setChecked, setFlag: setFlag, flagDialog: flagDialog, guideHtml: guideHtml, itemRef: itemRef,
+    buzz: buzz, shareText: shareText, actionText: actionText, signHtml: signHtml, signTake: signTake, signedHtml: signedHtml, bentoHtml: bentoHtml, homeCounts: homeCounts, openSheet: openSheet,
     photoToolsHtml: photoToolsHtml, photoClearSite: photoClearSite, photoClearAll: photoClearAll,
     getActions: getActions, saveActions: saveActions, addAction: addAction, role: ROLE,
     bind: function (route, fn) { EXT.binders[route] = fn; },
@@ -1130,6 +1345,14 @@
   if (typeof window.HSE_EXT === "function") {
     try { window.HSE_EXT(api); } catch (err) { if (window.console) { console.error("Extension failed", err); } }
   }
+  $("#pill-site").addEventListener("click", openSiteSwitcher);
+  $("#pill-role").addEventListener("click", openRoleSheet);
+  $("#fab").addEventListener("click", openQuickLog);
+  window.addEventListener("resize", setTopbarH);
+  setInterval(function () {
+    var b = $("#midday-banner");
+    if (b && current.route === "home") { var t = document.createElement("div"); t.innerHTML = middayBanner(); if (t.firstChild) { b.replaceWith(t.firstChild); } else { b.remove(); } }
+  }, 60000);
   window.addEventListener("hashchange", onRoute);
   if (!location.hash) { history.replaceState(null, "", location.pathname + location.search + "#/home"); }
   onRoute();

@@ -26,8 +26,7 @@ window.HSE_MANAGE = function (A, U) {
   function hub() {
     var id = A.siteId(), s = U.siteStats(id), nContr = sget("contractors", []).length;
     return pageHead("Manage", "Registers, KPIs and management documents for " + A.siteName() + ".") +
-      '<div class="role-bar no-print"><button type="button" class="btn btn-sm" data-site-switch>Site: ' + esc(A.siteName()) + " ▾</button></div>" +
-      '<div class="stats">' + U.stat(s.open, "Open actions") + U.stat(s.overdue, "Overdue", s.overdue ? "danger" : "") + U.stat(s.exp + s.soon, "Documents to renew", s.exp ? "danger" : "") + U.stat(s.ready + "%", "Today's readiness") + "</div>" +
+      A.bentoHtml() +
       '<div class="grid">' +
       U.hub("manage/kpi", "KPI calculators", "LTIFR, TRIR, severity rate, near-miss ratio and 6-month trends") +
       U.hub("manage/actions", "Action register", "Defects and findings with owners and due dates", s.overdue ? { text: s.overdue + " overdue", tone: "danger" } : s.open ? { text: s.open + " open", tone: "info" } : null) +
@@ -274,11 +273,13 @@ window.HSE_MANAGE = function (A, U) {
   }
   function docsView() {
     var all = sget("docs", []), list = docsFiltered(), c = { expired: 0, soon: 0, valid: 0 };
-    all.forEach(function (d) { c[U.docStatus(d).key]++; });
+    var tpiDue = 0, tpiAll = 0;
+    all.forEach(function (d) { c[U.docStatus(d).key]++; if (d.cat === X.docCategories[0]) { tpiAll++; if (U.docStatus(d).key !== "valid") { tpiDue++; } } });
     return U.back("#/manage", "Manage") + pageHead("Document and expiry tracker", "Certificates, medicals, permits and more for " + A.siteName() + ".") +
-      '<div class="stats">' + U.stat(c.expired, "Expired", c.expired ? "danger" : "") + U.stat(c.soon, "Due in 30 days", c.soon ? "warning" : "") + U.stat(c.valid, "Valid") + "</div>" +
+      '<div class="stats">' + U.stat(c.expired, "Expired", c.expired ? "danger" : "") + U.stat(c.soon, "Due in 30 days", c.soon ? "warning" : "") + U.stat(c.valid, "Valid") +
+      U.stat(tpiDue + " / " + tpiAll, "TPI & lifting: due or expired / total", tpiDue ? "warning" : "") + "</div>" +
       '<details class="acc no-print"' + (all.length ? "" : " open") + '><summary><span class="acc-title">Add a document</span></summary><div class="acc-body"><form id="doc-form" novalidate>' +
-      '<div class="field"><label for="dc-name">Document</label><input id="dc-name" type="text" maxlength="100" placeholder="e.g. Mobile crane annual certificate" autocomplete="off"></div>' +
+      '<div class="field"><label for="dc-name">Document</label><input id="dc-name" type="text" maxlength="100" placeholder="e.g. Mobile crane annual certificate" autocomplete="off" list="dc-presets"><datalist id="dc-presets">' + X.tpiPresets.map(function (p) { return '<option value="' + esc(p) + '">'; }).join("") + '</datalist></div>' +
       '<div class="field-row"><div class="field"><label for="dc-cat">Category</label><select id="dc-cat">' + X.docCategories.map(function (k) { return "<option>" + esc(k) + "</option>"; }).join("") + "</select></div>" +
       '<div class="field"><label for="dc-exp">Expiry date</label><input id="dc-exp" type="date"></div></div>' +
       '<div class="field"><label for="dc-holder">Holder / equipment</label><input id="dc-holder" type="text" maxlength="100" placeholder="Person, company or plant number" autocomplete="off"></div>' +
@@ -381,7 +382,7 @@ window.HSE_MANAGE = function (A, U) {
         return '<div class="card"><div class="act-head"><strong>' + esc(a.title) + "</strong><span>" + sevBadge(a.sev) + (od ? ' <span class="badge danger">⛔ Overdue</span>' : "") + (a.status === "Closed" ? ' <span class="badge success">✔ Closed</span>' : "") + '</span></div><p class="small muted" style="margin:4px 0 8px">' +
           (a.src ? "Source: " + esc(a.src) + " &middot; " : "") + "Owner: " + esc(a.owner || "not assigned") + " &middot; Due: " + esc(a.due || "not set") + " &middot; Opened: " + esc(a.opened) + (a.closed ? " &middot; Closed: " + esc(a.closed) : "") + (a.note ? "<br>" + esc(a.note) : "") + '</p>' +
           '<div class="btn-row no-print"><label class="visually-hidden" for="st-' + esc(a.id) + '">Status</label><select id="st-' + esc(a.id) + '" data-act-status="' + esc(a.id) + '">' + ["Open", "In progress", "Closed"].map(function (s) { return "<option" + (a.status === s ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select>" +
-          '<button type="button" class="btn btn-sm" data-act-edit="' + esc(a.id) + '">Edit</button><button type="button" class="btn btn-sm btn-ghost" data-act-del="' + esc(a.id) + '">Delete</button></div></div>';
+          '<button type="button" class="btn btn-sm btn-primary" data-act-share="' + esc(a.id) + '">Share</button><button type="button" class="btn btn-sm" data-act-edit="' + esc(a.id) + '">Edit</button><button type="button" class="btn btn-sm btn-ghost" data-act-del="' + esc(a.id) + '">Delete</button></div>' + A.photoToolsHtml(a.ref || (A.siteId() + "|act|" + a.id + "#0"), true) + "</div>";
       }).join("") : '<div class="empty">Nothing here.' + (list.length ? "" : " Defects logged from checklists land here automatically.") + "</div>") +
       '<div class="btn-row no-print"><button type="button" class="btn" data-print>Print register</button></div>';
   }
@@ -399,6 +400,12 @@ window.HSE_MANAGE = function (A, U) {
         a.status = s.value;
         if (a.status === "Closed") { a.closed = today(); } else { delete a.closed; }
         A.saveActions(l); A.render(); toast("Status: " + a.status);
+      });
+    });
+    $$("[data-act-share]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var a = A.getActions().filter(function (x) { return x.id === b.getAttribute("data-act-share"); })[0];
+        A.shareText("Defect - " + A.siteName(), A.actionText(a));
       });
     });
     $$("[data-act-del]").forEach(function (b) {
@@ -550,8 +557,8 @@ window.HSE_MANAGE = function (A, U) {
       '<details class="acc"><summary><span class="acc-title">Topics to cover in the induction</span></summary><div class="acc-body"><ol>' + X.induction.topics.map(A.li).join("") + "</ol></div></details>" +
       '<div class="card no-print"><h2>Record an induction session</h2><form id="ind-form" novalidate><div class="field-row"><div class="field"><label for="in-d">Date</label><input id="in-d" type="date" value="' + today() + '"></div><div class="field"><label for="in-n">Attendees</label><input id="in-n" type="number" inputmode="numeric" min="1" value="10"></div></div>' +
       '<div class="field-row"><div class="field"><label for="in-by">Delivered by</label><input id="in-by" type="text" autocomplete="name"></div><div class="field"><label for="in-co">Company / trade</label><input id="in-co" type="text"></div></div>' +
-      '<div class="field"><label for="in-l">Languages used</label><input id="in-l" type="text" placeholder="e.g. English, Hindi" value="' + esc(ILANG.filter(function (l) { return l[0] === IL; })[0][1]) + '"></div><button type="submit" class="btn btn-primary">Save session</button></form>' +
-      '<div class="section-title"><h3>Recent sessions</h3></div>' + (log.length ? log.map(function (e) { return '<div class="log-entry"><header><strong>' + esc(e.date) + "</strong><span>" + esc(e.n) + " attendees</span></header><div class=\"small\">" + esc(e.co || "-") + " &middot; by " + esc(e.by || "n/a") + " &middot; " + esc(e.lang || "") + "</div></div>"; }).join("") : '<div class="empty">No sessions recorded yet.</div>') + "</div>" +
+      '<div class="field"><label for="in-l">Languages used</label><input id="in-l" type="text" placeholder="e.g. English, Hindi" value="' + esc(ILANG.filter(function (l) { return l[0] === IL; })[0][1]) + '"></div>' + A.signHtml("ind") + '<button type="submit" class="btn btn-primary">Save session</button></form>' +
+      '<div class="section-title"><h3>Recent sessions</h3></div>' + (log.length ? log.map(function (e) { return '<div class="log-entry"><header><strong>' + esc(e.date) + "</strong><span>" + esc(e.n) + " attendees</span></header><div class=\"small\">" + esc(e.co || "-") + " &middot; by " + esc(e.by || "n/a") + " &middot; " + esc(e.lang || "") + "</div>" + A.signedHtml(e.sigs) + "</div>"; }).join("") : '<div class="empty">No sessions recorded yet.</div>') + "</div>" +
       '<div class="btn-row no-print"><button type="button" class="btn btn-primary" data-print>Print rules and sign-in sheet</button></div>' +
       '<div class="print-only"><h2>Induction sign-in sheet - ' + esc(A.siteName()) + '</h2><p>Date: ____________ Delivered by: ____________________ Language(s): ____________</p><table><thead><tr><th>#</th><th>Name</th><th>Company</th><th>Badge / ID no.</th><th>Signature</th></tr></thead><tbody>' + rows + "</tbody></table></div>";
   }
@@ -561,7 +568,7 @@ window.HSE_MANAGE = function (A, U) {
       e.preventDefault();
       var n = parseInt($("#in-n").value, 10);
       if (isNaN(n) || n < 1) { toast("Enter the number of attendees", true); return; }
-      var l = sget("inductions", []); l.push({ id: U.uid("i"), date: $("#in-d").value || today(), n: n, by: val("#in-by"), co: val("#in-co"), lang: val("#in-l") });
+      var l = sget("inductions", []); l.push({ id: U.uid("i"), date: $("#in-d").value || today(), n: n, by: val("#in-by"), co: val("#in-co"), lang: val("#in-l"), sigs: A.signTake("ind") });
       sset("inductions", l); toast("Session saved"); A.render();
     });
   }

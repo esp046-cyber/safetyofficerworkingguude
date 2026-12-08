@@ -103,6 +103,7 @@
   }
   function photosByRef(ref) { return ptx("readonly", function (st) { return st.index("ref").getAll(ref); }); }
   function photoCount() { return ptx("readonly", function (st) { return st.count(); }); }
+  function photosByPrefix(prefix) { return ptx("readonly", function (st) { return st.index("ref").getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")); }); }
   function photoGet(id) { return ptx("readonly", function (st) { return st.get(id); }); }
   function photoPut(rec) { return ptx("readwrite", function (st) { return st.put(rec); }); }
   function photoDelete(id) { return ptx("readwrite", function (st) { return st.delete(id); }); }
@@ -174,7 +175,12 @@
       if (!p) { return; }
       var u = URL.createObjectURL(p.blob);
       openModal('<h2>Evidence photo</h2><img class="photo-full" src="' + u + '" alt="Evidence photo taken ' + esc(p.at.slice(0, 10)) + '"><p class="small muted">Saved ' + esc(p.at.slice(0, 16).replace("T", " ")) + ' UTC</p><div class="btn-row"><button type="button" class="btn btn-danger" id="ph-del">Delete photo</button><button type="button" class="btn" data-close>Close</button></div>', function () {
-        $("#ph-del").addEventListener("click", function () { photoDelete(id).then(function () { closeModal(); hydratePhotos(); toast("Photo deleted"); }); });
+        $("#ph-del").addEventListener("click", function () {
+          photoDelete(id).then(function () {
+            closeModal(); hydratePhotos();
+            showUndo("Photo deleted", function () { photoPut(p).then(function () { hydratePhotos(); toast("Photo restored"); }); });
+          });
+        });
       });
     }).catch(function () { toast("Could not open the photo", true); });
   }
@@ -196,25 +202,60 @@
 
   /* ---------- Modal ---------- */
   var lastFocus = null;
+  var FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
   function openModal(html, onReady, cls) {
-    lastFocus = document.activeElement;
     var root = $("#modal-root");
+    if (!$(".modal", root)) { lastFocus = document.activeElement; }
     root.innerHTML = '<div class="modal-back' + (cls ? " " + cls : "") + '" id="modal-back"><div class="modal" role="dialog" aria-modal="true" tabindex="-1">' + html + "</div></div>";
-    var m = $(".modal", root);
+    var m = $(".modal", root), hd = $("h1,h2", m);
+    if (hd) { hd.id = "modal-title"; m.setAttribute("aria-labelledby", "modal-title"); } else { m.setAttribute("aria-label", "Dialog"); }
+    document.body.classList.add("scroll-lock");
     m.focus();
-    $("#modal-back").addEventListener("click", function (e) { if (e.target.id === "modal-back") closeModal(); });
+    $("#modal-back").addEventListener("click", function (e) { if (e.target.id === "modal-back") { closeModal(); } });
     $$("[data-close]", root).forEach(function (b) { b.addEventListener("click", closeModal); });
+    document.removeEventListener("keydown", escClose);
     document.addEventListener("keydown", escClose);
-    if (onReady) onReady(m);
+    if (cls && /(^| )sheet( |$)/.test(cls)) { bindSwipe(m); }
+    if (onReady) { onReady(m); }
   }
-  function escClose(e) { if (e.key === "Escape") closeModal(); }
+  function escClose(e) {
+    if (e.key === "Escape") { closeModal(); return; }
+    if (e.key !== "Tab") { return; }
+    var m = $("#modal-root .modal");
+    if (!m) { return; }
+    var f = $$(FOCUSABLE, m).filter(function (x) { return x.offsetParent !== null; }), a = document.activeElement;
+    if (!f.length) { e.preventDefault(); m.focus(); return; }
+    if (!m.contains(a) || a === m) { e.preventDefault(); (e.shiftKey ? f[f.length - 1] : f[0]).focus(); return; }
+    if (e.shiftKey && a === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && a === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+  }
   function closeModal() {
     $("#modal-root").innerHTML = "";
+    document.body.classList.remove("scroll-lock");
     document.removeEventListener("keydown", escClose);
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
+    if (lastFocus && lastFocus.focus && document.body.contains(lastFocus)) { lastFocus.focus(); }
+    lastFocus = null;
+  }
+  /* Swipe down on the drag handle (or title) to dismiss a bottom sheet */
+  function bindSwipe(m) {
+    var grips = $$(".sheet-handle, h2", m).slice(0, 2), y0 = 0, dy = 0, t0 = 0, drag = false;
+    function end() {
+      if (!drag) { return; }
+      drag = false;
+      var v = dy / Math.max(1, Date.now() - t0);
+      m.style.transition = "transform .2s ease-out";
+      if (dy > 110 || (v > 0.6 && dy > 30)) { m.style.transform = "translateY(100%)"; setTimeout(closeModal, 190); } else { m.style.transform = ""; }
+    }
+    grips.forEach(function (g) {
+      g.classList.add("sheet-grip");
+      g.addEventListener("pointerdown", function (e) { drag = true; y0 = e.clientY; dy = 0; t0 = Date.now(); m.style.animation = "none"; m.style.transition = "none"; try { g.setPointerCapture(e.pointerId); } catch (x) {} });
+      g.addEventListener("pointermove", function (e) { if (!drag) { return; } dy = Math.max(0, e.clientY - y0); m.style.transform = "translateY(" + dy + "px)"; });
+      g.addEventListener("pointerup", end);
+      g.addEventListener("pointercancel", end);
+    });
   }
 
-  function openSheet(html, onReady) { openModal('<div class="sheet-handle" aria-hidden="true"></div>' + html, onReady, "sheet"); }
+  function openSheet(html, onReady) { openModal('<div class="sheet-handle" aria-hidden="true" title="Drag down to close"></div>' + html, onReady, "sheet"); }
 
   /* ---------- Theme ---------- */
   var THEMES = ["system", "light", "dark", "sunlight"];
@@ -246,6 +287,13 @@
     var onMq = function () { if (getTheme() === "system") applyTheme("system"); };
     if (mq.addEventListener) mq.addEventListener("change", onMq); else if (mq.addListener) mq.addListener(onMq);
   }
+
+  /* ---------- Density (comfortable / compact) ---------- */
+  function getDensity() { try { return localStorage.getItem("hse.density") === "compact" ? "compact" : "comfortable"; } catch (e) { return "comfortable"; } }
+  function applyDensity(d) {
+    if (d === "compact") { document.documentElement.setAttribute("data-density", "compact"); } else { document.documentElement.removeAttribute("data-density"); }
+  }
+  function setDensity(d) { try { localStorage.setItem("hse.density", d); } catch (e) {} applyDensity(d); }
 
   /* ---------- Navigation ---------- */
   var NAV = [
@@ -331,6 +379,7 @@
   }
 
   /* ---------- Checklist state (per site, per period) ---------- */
+  var CF = "all", TF = "all";
   var CL_FREQS = ["Daily", "Weekly", "Monthly", "Audit", "Review"];
   var CL_GROUPS = { Daily: "Daily", Weekly: "Weekly", Monthly: "Monthly", Audit: "Audit readiness", Review: "Management reviews" };
   function dailyChecklists() { return D.checklists.filter(function (c) { return c.freq === "Daily"; }); }
@@ -369,7 +418,7 @@
   function flagDialog(c, i, done) {
     openModal('<h2>Log defect</h2><form id="fl-form"><p class="small muted">' + esc(c.items[i]) + '</p>' +
       '<div class="field"><label for="fl-t">Defect or finding</label><textarea id="fl-t" required placeholder="What is wrong, and where?"></textarea></div>' +
-      '<div class="field-row"><div class="field"><label for="fl-s">Severity</label><select id="fl-s"><option>Low</option><option selected>Medium</option><option>High</option></select></div>' +
+      '<div class="field-row"><div class="field"><label for="fl-s">Severity</label><select id="fl-s"><option>Low</option><option selected>Medium</option><option>High</option><option>Critical</option></select></div>' +
       '<div class="field"><label for="fl-d">Due date</label><input id="fl-d" type="date" value="' + addDays(today(), 7) + '"></div></div>' +
       '<div class="field"><label for="fl-o">Action owner</label><input id="fl-o" type="text" autocomplete="off"></div>' +
       '<div class="btn-row"><button type="submit" class="btn btn-primary">Save to action register</button><button type="button" class="btn" data-close>Cancel</button></div></form>', function () {
@@ -404,6 +453,128 @@
         return '<button type="button" class="chip" lang="' + l[0] + '" aria-pressed="' + (tbtLang === l[0]) + '" data-tbt-lang="' + l[0] + '">' + l[1] + "</button>";
       }).join("") + "</div>" +
       (tbtLang && tr[tbtLang] ? '<ol class="lang-list' + (rtl ? " rtl" : "") + '" lang="' + tbtLang + '"' + (rtl ? ' dir="rtl"' : "") + ">" + tr[tbtLang].map(li).join("") + "</ol>" : '<p class="small muted" style="margin:8px 0 0">Choose a language to show the points.</p>') + "</div>";
+  }
+
+  /* ---------- v2026.4 visual craft helpers ---------- */
+  function showUndo(msg, undoFn) {
+    var st = $("#toast-stack"), el = document.createElement("div"), done = false;
+    el.className = "toast undo"; el.setAttribute("role", "status");
+    el.innerHTML = '<span class="ut-msg">' + esc(msg) + '</span><button type="button" class="btn btn-sm ut-btn">Undo</button><span class="ut-bar" aria-hidden="true"></span>';
+    function rm() { if (el.parentNode) { el.parentNode.removeChild(el); } }
+    var timer = setTimeout(function () { done = true; rm(); }, 5000);
+    $(".ut-btn", el).addEventListener("click", function () {
+      if (done) { return; }
+      done = true; clearTimeout(timer); rm();
+      try { undoFn(); } catch (e) { if (window.console) { console.error(e); } }
+    });
+    st.appendChild(el);
+    var all = $$(".toast.undo", st);
+    while (all.length > 3) { var old = all.shift(); if (old.parentNode) { old.parentNode.removeChild(old); } }
+  }
+  var SEVS = { Critical: ["✖", "critical"], High: ["▲", "high"], Medium: ["◆", "medium"], Low: ["●", "low"] };
+  function sevTag(level) {
+    var s = SEVS[level] || SEVS.Medium;
+    return '<span class="badge sev-' + s[1] + '"><span class="si" aria-hidden="true">' + s[0] + "</span>" + esc(SEVS[level] ? level : "Medium") + "</span>";
+  }
+  function sevClass(level) { return "sev-" + (SEVS[level] || SEVS.Medium)[1]; }
+  function ringSvg(segs, center, label, size) {
+    var C = 2 * Math.PI * 40, off = 0, out = "";
+    segs.forEach(function (g) {
+      var len = C * Math.max(0, Math.min(1, g.v));
+      if (len > 0.5) { out += '<circle class="rg-seg ' + g.cls + '" cx="50" cy="50" r="40" stroke-dasharray="' + len.toFixed(2) + " " + (C - len).toFixed(2) + '" stroke-dashoffset="' + (-off).toFixed(2) + '"/>'; off += len; }
+    });
+    return '<svg class="ring-svg" viewBox="0 0 100 100" width="' + (size || 96) + '" height="' + (size || 96) + '" role="img" aria-label="' + esc(label) + '"><g transform="rotate(-90 50 50)"><circle class="rg-track" cx="50" cy="50" r="40"/>' + out + '</g><text x="50" y="50" class="rg-text" text-anchor="middle" dominant-baseline="central">' + esc(center) + "</text></svg>";
+  }
+  function chipsHtml(items, cur, attr, label) {
+    return '<div class="chips no-print" role="group" aria-label="' + esc(label) + '">' + items.map(function (t) {
+      return '<button type="button" class="chip" aria-pressed="' + (t[0] === cur) + '" ' + attr + '="' + esc(t[0]) + '">' + esc(t[1]) + "</button>";
+    }).join("") + "</div>";
+  }
+  function initChips() {
+    $$(".chips").forEach(function (c) {
+      function upd() {
+        var max = c.scrollWidth - c.clientWidth, x = Math.abs(c.scrollLeft);
+        c.classList.toggle("fade-start", x > 4); c.classList.toggle("fade-end", max > 4 && x < max - 4);
+      }
+      c.addEventListener("scroll", upd, { passive: true });
+      var sel = $('[aria-pressed="true"],[aria-selected="true"]', c);
+      if (sel && c.scrollWidth > c.clientWidth) {
+        var cr = c.getBoundingClientRect(), sr = sel.getBoundingClientRect();
+        if (sr.left < cr.left + 8 || sr.right > cr.right - 8) { c.scrollLeft += sr.left - cr.left - 16; }
+      }
+      upd();
+    });
+  }
+  var EMPTY_ART = {
+    flag: '<path d="M16 54V10" /><path d="M16 12h30l-6 10 6 10H16"/>',
+    cert: '<rect x="10" y="12" width="44" height="34" rx="4"/><path d="M18 22h28M18 30h18"/><circle cx="44" cy="46" r="7"/><path d="M40 52l-3 9 7-4 7 4-3-9"/>',
+    clip: '<rect x="14" y="10" width="36" height="46" rx="5"/><path d="M24 10V7h16v3"/><path d="M22 28l5 5 10-11M22 44h20"/>',
+    site: '<path d="M8 56h48M14 56V22l18-10 18 10v34"/><path d="M24 56V40h16v16M24 30h4M36 30h4"/>',
+    warn: '<path d="M32 8L58 54H6z"/><path d="M32 26v14M32 46v2"/>'
+  };
+  function emptyState(kind, title, text, cta) {
+    return '<div class="empty-state"><div class="es-art" aria-hidden="true"><svg viewBox="0 0 64 64" width="72" height="72" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' + (EMPTY_ART[kind] || EMPTY_ART.clip) + "</svg></div><h3>" + esc(title) + "</h3><p>" + esc(text) + "</p>" +
+      (cta ? '<button type="button" class="btn btn-primary" data-cta="' + esc(cta[1]) + '">' + esc(cta[0]) + "</button>" : "") + "</div>";
+  }
+  function runCta(k) {
+    if (k === "defect") { quickDefect(); return; }
+    if (k === "nm") { quickNearMiss(); return; }
+    if (k.indexOf("focus:") === 0) {
+      var t = $(k.slice(6));
+      if (!t) { return; }
+      var d = t.closest("details"); if (d) { d.open = true; }
+      t.scrollIntoView({ block: "center" }); t.focus();
+    }
+  }
+
+  /* Unified search (guides, glossary, checklists, talks, action register) */
+  function reEsc(x) { return x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+  function hl(text, terms) {
+    if (!terms.length) { return esc(text); }
+    var re = new RegExp("(" + terms.map(reEsc).join("|") + ")", "gi");
+    return String(text).split(re).map(function (p, i) { return i % 2 ? "<mark>" + esc(p) + "</mark>" : esc(p); }).join("");
+  }
+  function snippet(text, terms) {
+    text = String(text || "");
+    var low = text.toLowerCase(), pos = -1;
+    terms.forEach(function (t) { var i = low.indexOf(t); if (i !== -1 && (pos === -1 || i < pos)) { pos = i; } });
+    if (pos === -1) { return esc(text.slice(0, 90)) + (text.length > 90 ? "…" : ""); }
+    var a = Math.max(0, pos - 40), b = Math.min(text.length, pos + 80);
+    return (a ? "…" : "") + hl(text.slice(a, b), terms) + (b < text.length ? "…" : "");
+  }
+  function searchResults(q) {
+    var terms = q.toLowerCase().split(/\s+/).filter(Boolean), res = [];
+    if (!terms.length) { return { terms: terms, res: res }; }
+    var items = getIndex().concat(getActions().map(function (a) {
+      return { key: "manage/actions", type: "Action", title: a.title, text: [a.owner, a.src, a.status, a.sev, a.due].filter(Boolean).join(" ") };
+    }));
+    items.forEach(function (it) {
+      var hay = (it.title + " " + it.text).toLowerCase(), score = 0, ok = true;
+      terms.forEach(function (t) {
+        if (hay.indexOf(t) === -1) { ok = false; }
+        if (it.title.toLowerCase().indexOf(t) !== -1) { score += 3; } else { score += 1; }
+      });
+      if (ok) { res.push({ it: it, score: score }); }
+    });
+    res.sort(function (a, b) { return b.score - a.score; });
+    return { terms: terms, res: res };
+  }
+  function resultRow(it, terms) {
+    return '<a class="row-link" href="#/' + esc(it.key) + '"><span class="grow"><strong>' + hl(it.title, terms) + '</strong><br><span class="small muted">' + snippet(it.text, terms) + '</span></span><span class="badge neutral">' + esc(it.type) + '</span><span class="chev" aria-hidden="true">›</span></a>';
+  }
+  function openSearch(q0) {
+    openModal('<h2 class="visually-hidden">Search</h2><form id="so-form" role="search"><label class="visually-hidden" for="so-q">Search guides, glossary, checklists, talks and actions</label><div class="so-field"><span aria-hidden="true">🔍</span><input id="so-q" type="search" placeholder="Search guides, glossary, actions&hellip;" autocomplete="off" value="' + esc(q0 || "") + '"></div></form><div id="so-res" aria-live="polite"></div><div class="btn-row"><button type="button" class="btn" data-close>Close</button></div>', function (m) {
+      var inp = $("#so-q", m), box = $("#so-res", m);
+      function draw() {
+        var q = inp.value.trim(), r = searchResults(q);
+        box.innerHTML = !q ? '<p class="small muted">Searches guides, glossary, checklists, toolbox talks and your action register. Try "scaffold", "PTW" or "heat".</p>' :
+          r.res.length ? '<p class="small muted">' + r.res.length + " result" + (r.res.length === 1 ? "" : "s") + '</p><div class="card list-card so-list">' + r.res.slice(0, 30).map(function (x) { return resultRow(x.it, r.terms); }).join("") + "</div>" :
+            '<p class="small muted">No matches. Try a shorter or different word.</p>';
+      }
+      inp.addEventListener("input", draw); draw(); inp.focus();
+      $("#so-form", m).addEventListener("submit", function (e) { e.preventDefault(); var a = $("#so-res a", m); if (a) { a.click(); } });
+      box.addEventListener("click", function (e) { if (e.target.closest && e.target.closest("a")) { closeModal(); } });
+    }, "search-sheet");
   }
 
   /* ---------- v2026.3 field helpers ---------- */
@@ -464,7 +635,7 @@
       r.pct >= 40 ? ["warning", "◔ In progress", "Finish today's daily checklists."] : ["danger", "✖ Not started", "Daily checks have not been completed yet."];
     function tile(href, v, l, tone) { return '<a class="mtile' + (tone ? " t-" + tone : "") + '" href="#/' + href + '"><span class="v">' + v + '</span><span class="l">' + l + "</span></a>"; }
     return '<div class="bento"><div class="bento-grid"><div class="hero-tile"><div class="readiness">' +
-      '<div class="ring" style="--p:' + r.pct + '" role="img" aria-label="' + r.pct + ' percent complete"><span>' + r.pct + "%</span></div>" +
+      ringSvg([{ v: r.pct / 100, cls: r.pct >= 90 ? "rg-ok" : r.pct >= 40 ? "rg-warn" : "rg-bad" }], r.pct + "%", r.pct + " percent of today's daily checks complete", 104) +
       '<div><span class="badge ' + status[0] + '">' + status[1] + '</span><p class="small muted" style="margin:8px 0">' + status[2] + " " + r.done + " of " + r.total + ' items done today.</p>' +
       '<a class="btn btn-sm btn-primary" href="#/checklists">Open checklists</a></div></div></div>' +
       '<div class="tiles">' + tile("manage/actions", c.open, "Open actions", "") + tile("manage/actions", c.overdue, "Overdue actions", c.overdue ? "danger" : "") +
@@ -491,7 +662,7 @@
   function quickDefect() {
     openSheet('<h2>Log defect</h2><form id="qd-form"><div class="field"><label for="qd-t">What is wrong?</label><textarea id="qd-t" required></textarea></div>' +
       '<div class="field"><label for="qd-l">Location</label><input id="qd-l" type="text" autocomplete="off"></div>' +
-      '<div class="field-row"><div class="field"><label for="qd-s">Severity</label><select id="qd-s"><option>Low</option><option selected>Medium</option><option>High</option></select></div><div class="field"><label for="qd-d">Due date</label><input id="qd-d" type="date" value="' + addDays(today(), 7) + '"></div></div>' +
+      '<div class="field-row"><div class="field"><label for="qd-s">Severity</label><select id="qd-s"><option>Low</option><option selected>Medium</option><option>High</option><option>Critical</option></select></div><div class="field"><label for="qd-d">Due date</label><input id="qd-d" type="date" value="' + addDays(today(), 7) + '"></div></div>' +
       '<div class="field"><label for="qd-o">Action owner</label><input id="qd-o" type="text" autocomplete="off"></div>' +
       '<div class="btn-row"><button type="submit" class="btn btn-primary">Save to action register</button><button type="button" class="btn" data-close>Cancel</button></div></form>', function () {
       $("#qd-t").focus();
@@ -725,8 +896,8 @@
         '<div class="btn-row no-print"><a class="btn btn-sm btn-primary" href="#/learn/inspect/' + c.id + '">Guided inspection</a></div>' +
         '<div class="card" id="cl-items">' + c.items.map(function (it, i) {
           var on = st.done.indexOf(i) !== -1, fl = flags.indexOf(i) !== -1;
-          return '<div class="check-row"><label class="check-item' + (on ? " done" : "") + '"><input type="checkbox" data-i="' + i + '"' + (on ? " checked" : "") + "><span>" + esc(it) + "</span></label>" +
-            '<div class="item-tools-row">' + (fl ? '<span class="badge danger">⚑ Defect logged</span><button type="button" class="btn btn-sm no-print" data-share-flag="' + i + '">Share</button><button type="button" class="btn btn-sm btn-ghost no-print" data-unflag="' + i + '">Clear flag</button>' : '<button type="button" class="btn btn-sm no-print" data-flag="' + i + '">⚑ Log defect</button>') + "</div>" +
+          return '<div class="check-row' + (fl ? " has-defect" : "") + '"><label class="check-item' + (on ? " done" : "") + '"><input type="checkbox" data-i="' + i + '"' + (on ? " checked" : "") + "><span>" + esc(it) + "</span></label>" +
+            '<div class="item-tools-row">' + (fl ? '<span class="badge sev-high"><span class="si" aria-hidden="true">⚑</span>Defect logged</span><button type="button" class="btn btn-sm no-print" data-share-flag="' + i + '">Share</button><button type="button" class="btn btn-sm btn-ghost no-print" data-unflag="' + i + '">Clear flag</button>' : '<button type="button" class="btn btn-sm no-print" data-flag="' + i + '">⚑ Log defect</button>') + "</div>" +
             photoToolsHtml(itemRef(c, i)) + "</div>";
         }).join("") + "</div>" +
         '<div class="field no-print"><label for="cl-notes">Notes / findings</label><textarea id="cl-notes" placeholder="Record defects, actions and responsible persons">' + esc(sget("clnotes|" + st.key, "")) + "</textarea></div>" +
@@ -737,10 +908,13 @@
         '<p class="small muted print-only">Inspected by: ____________ Date: ' + d + "</p>";
       return h;
     }
-    var h2 = pageHead("HSE Checklists", "Tick items on site. Progress is saved on this device for " + siteName() + ".");
+    var h2 = pageHead("HSE Checklists", "Tick items on site. Progress is saved on this device for " + siteName() + ".") +
+      chipsHtml([["all", "All"], ["Daily", "Daily"], ["Weekly", "Weekly"], ["Monthly", "Monthly"], ["Audit", "Audit"], ["Review", "Review"], ["defects", "Defects"]], CF, "data-cf", "Checklist filter");
+    var shownCl = 0;
     CL_FREQS.forEach(function (f) {
-      var items = D.checklists.filter(function (c) { return c.freq === f; });
+      var items = D.checklists.filter(function (c) { return c.freq === f && (CF === "all" || CF === f || (CF === "defects" && flagsFor(c).length)); });
       if (!items.length) { return; }
+      shownCl += items.length;
       h2 += '<div class="section-title"><h2>' + esc(CL_GROUPS[f]) + "</h2></div>";
       h2 += '<div class="card list-card">' + items.map(function (c) {
         var s = checkState(c, d), p = Math.round(s.done.length / c.items.length * 100), nf = flagsFor(c).length;
@@ -748,6 +922,7 @@
         return '<a class="row-link" href="#/checklists/' + c.id + '"><span class="grow"><strong>' + esc(c.title) + '</strong><br><span class="small muted">' + c.items.length + " items" + (nf ? " &middot; " + nf + " defect" + (nf === 1 ? "" : "s") : "") + "</span></span>" + b + '<span class="chev" aria-hidden="true">›</span></a>';
       }).join("") + "</div>";
     });
+    if (!shownCl) { h2 += emptyState("clip", "No defects logged", "Every checklist item is clear for this period. Defects you log while inspecting show up here.", null); }
     h2 += '<div class="btn-row"><button type="button" class="btn" data-print>Print overview</button></div>';
     return h2;
   };
@@ -778,13 +953,21 @@
     $$("[data-export]").forEach(function (b) { b.addEventListener("click", function () { copyText(checklistSummary(c), "Summary copied"); }); });
     $$("[data-reset]").forEach(function (b) {
       b.addEventListener("click", function () {
-        openModal('<h2>Reset checklist?</h2><p>This clears all ticks, defect flags, notes and photos for "' + esc(c.title) + '" for the current period. Actions already added to the register are kept.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-reset">Reset</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
-          $("#do-reset").addEventListener("click", function () {
-            var st = checkState(c, today()), all = sget("checks", {}), fl = sget("flags", {});
-            delete all[st.key]; sset("checks", all);
-            delete fl[st.key]; sset("flags", fl);
-            sdel("clnotes|" + st.key);
-            photoDeleteByPrefix(siteId() + "|" + st.key + "#").then(function () { closeModal(); render(); toast("Checklist reset"); });
+        var st = checkState(c, today()), prefix = siteId() + "|" + st.key + "#", all = sget("checks", {}), fl = sget("flags", {});
+        var snap = { checks: all[st.key], flags: fl[st.key], notes: sget("clnotes|" + st.key, null) };
+        photosByPrefix(prefix).catch(function () { return []; }).then(function (photos) {
+          delete all[st.key]; sset("checks", all);
+          delete fl[st.key]; sset("flags", fl);
+          sdel("clnotes|" + st.key);
+          return photoDeleteByPrefix(prefix).then(function () {
+            render();
+            showUndo("Checklist reset", function () {
+              var a2 = sget("checks", {}), f2 = sget("flags", {});
+              if (snap.checks) { a2[st.key] = snap.checks; sset("checks", a2); }
+              if (snap.flags) { f2[st.key] = snap.flags; sset("flags", f2); }
+              if (snap.notes != null) { sset("clnotes|" + st.key, snap.notes); }
+              Promise.all((photos || []).map(photoPut)).then(function () { render(); toast("Checklist restored"); });
+            });
           });
         });
       });
@@ -940,10 +1123,14 @@
           return '<div class="log-entry"><header><strong>' + esc(e.date) + "</strong><span>" + esc(e.n) + " attendees</span></header><div class=\"small\">By " + esc(e.by || "n/a") + (e.note ? " &middot; " + esc(e.note) : "") + "</div>" + signedHtml(e.sigs) + "</div>";
         }).join("") : '<div class="empty">No records saved for this talk yet.</div>') + "</div>";
     }
+    var mon = today().slice(0, 7), doneIds = {};
+    sget("tbtlog", []).forEach(function (e) { if (String(e.date).slice(0, 7) === mon) { doneIds[e.id] = (doneIds[e.id] || 0) + 1; } });
+    var list = D.tbt.filter(function (t) { return TF === "all" || (TF === "done" ? doneIds[t.id] : !doneIds[t.id]); });
     return pageHead("Toolbox Talks", "Ready 5-minute talks with attendance notes saved on this device.") +
-      '<div class="card list-card">' + D.tbt.map(function (t) {
-        return '<a class="row-link" href="#/tbt/' + t.id + '"><span class="grow"><strong>' + esc(t.title) + '</strong><br><span class="small muted">' + t.minutes + ' min &middot; ' + t.points.length + ' points</span></span><span class="chev" aria-hidden="true">›</span></a>';
-      }).join("") + "</div>";
+      chipsHtml([["all", "All"], ["todo", "Not given this month"], ["done", "Given this month"]], TF, "data-tbtf", "Toolbox talk filter") +
+      (list.length ? '<div class="card list-card">' + list.map(function (t) {
+        return '<a class="row-link" href="#/tbt/' + t.id + '"><span class="grow"><strong>' + esc(t.title) + '</strong><br><span class="small muted">' + t.minutes + ' min &middot; ' + t.points.length + ' points</span></span>' + (doneIds[t.id] ? '<span class="badge success">✔ Given ' + doneIds[t.id] + "x</span>" : "") + '<span class="chev" aria-hidden="true">›</span></a>';
+      }).join("") + "</div>" : emptyState("clip", "Nothing here", TF === "done" ? "No toolbox talk has been recorded this month yet." : "Every talk has been given this month.", null));
   };
 
   /* Incidents */
@@ -967,7 +1154,7 @@
       '<div class="section-title"><h3>Logged (' + near.length + ')</h3>' + (near.length ? '<button type="button" class="btn btn-sm" id="nm-copy">Copy log</button>' : "") + "</div>" +
       (near.length ? near.map(function (e, i) {
         return '<div class="log-entry"><header><strong>' + esc(e.date) + " &middot; " + esc(e.loc || "No location") + '</strong><button type="button" class="btn btn-sm btn-ghost" data-nm-del="' + (near.length - 1 - i) + '" aria-label="Delete this near-miss">Delete</button></header><div>' + esc(e.desc) + "</div>" + (e.act ? '<div class="small muted">Action: ' + esc(e.act) + "</div>" : "") + "</div>";
-      }).join("") : '<div class="empty">No near-misses logged yet.</div>') + "</div>" +
+      }).join("") : emptyState("warn", "No near misses logged", "Reporting near misses early is how serious incidents are prevented.", ["Log first near miss", "focus:#nm-desc"])) + "</div>" +
       '<div class="card"><h2>4. 5-Whys root cause</h2><form id="fw-form"><div class="field"><label for="fw-p">Problem statement</label><textarea id="fw-p">' + esc(five.problem) + "</textarea></div>" +
       D.incident.whys.map(function (q, i) {
         return '<div class="field"><label for="fw-' + i + '">Why ' + (i + 1) + ". " + esc(q) + '</label><input id="fw-' + i + '" type="text" value="' + esc(five.w[i]) + '"></div>';
@@ -1007,6 +1194,8 @@
       '<div class="card"><h2>Your role</h2><p class="small">New officers see a learning path and guided inspections. Senior officers see KPIs, registers and management documents. Everything stays available either way under More.</p><div class="chips" role="group" aria-label="Role">' +
       [["new", "New officer"], ["senior", "Senior officer"]].map(function (x) { return '<button type="button" class="chip" aria-pressed="' + (role === x[0]) + '" data-role-set="' + x[0] + '">' + x[1] + "</button>"; }).join("") + "</div></div>" +
       '<div class="card"><h2>Site</h2><p class="small">Current site: <strong>' + esc(siteName()) + '</strong>. Checklists, logs and registers are kept separately for each site.</p><div class="btn-row"><button type="button" class="btn" data-site-switch>Switch site</button><a class="btn" href="#/manage/sites">Manage sites</a></div></div>' +
+      '<div class="card"><h2>View density</h2><p class="small">Comfortable keeps generous tap targets for field use. Compact fits more of a register or KPI table on screen.</p><div class="chips" role="group" aria-label="View density">' +
+      [["comfortable", "Comfortable"], ["compact", "Compact"]].map(function (x) { return '<button type="button" class="chip" aria-pressed="' + (getDensity() === x[0]) + '" data-density-set="' + x[0] + '">' + x[1] + "</button>"; }).join("") + "</div></div>" +
       '<div class="card"><h2>Theme</h2><p class="small">Sunlight mode is a high-contrast theme for direct outdoor glare, with bigger touch targets.</p><div class="chips" role="group" aria-label="Theme">' + THEMES.map(function (x) {
         return '<button type="button" class="chip" aria-pressed="' + (x === t) + '" data-theme-set="' + x + '">' + x.charAt(0).toUpperCase() + x.slice(1) + "</button>";
       }).join("") + "</div></div>" +
@@ -1019,23 +1208,10 @@
 
   views.search = function (q) {
     q = decodeURIComponent(q || "").trim();
-    var terms = q.toLowerCase().split(/\s+/).filter(Boolean), res = [];
-    if (terms.length) {
-      getIndex().forEach(function (it) {
-        var hay = (it.title + " " + it.text).toLowerCase(), score = 0, ok = true;
-        terms.forEach(function (t) {
-          if (hay.indexOf(t) === -1) ok = false;
-          if (it.title.toLowerCase().indexOf(t) !== -1) score += 3; else score += 1;
-        });
-        if (ok) res.push({ it: it, score: score });
-      });
-      res.sort(function (a, b) { return b.score - a.score; });
-    }
-    return pageHead("Search", q ? res.length + ' result' + (res.length === 1 ? "" : "s") + ' for "' + q + '"' : "Type a search on the Home page.") +
+    var r = searchResults(q);
+    return pageHead("Search", q ? r.res.length + ' result' + (r.res.length === 1 ? "" : "s") + ' for "' + q + '"' : "Type a search on the Home page.") +
       '<form id="search-form" role="search" class="field"><label for="sq" class="visually-hidden">Search</label><input id="sq" type="search" value="' + esc(q) + '" placeholder="Search guides&hellip;"></form>' +
-      (res.length ? '<div class="card list-card">' + res.slice(0, 40).map(function (r) {
-        return '<a class="row-link" href="#/' + esc(r.it.key) + '"><span class="grow"><strong>' + esc(r.it.title) + '</strong></span><span class="badge neutral">' + esc(r.it.type) + '</span><span class="chev" aria-hidden="true">›</span></a>';
-      }).join("") + "</div>" : (q ? '<div class="empty">No matches. Try a shorter or different word.</div>' : ""));
+      (r.res.length ? '<div class="card list-card">' + r.res.slice(0, 40).map(function (x) { return resultRow(x.it, r.terms); }).join("") + "</div>" : (q ? '<div class="empty">No matches. Try a shorter or different word.</div>' : ""));
   };
 
   function notFound() {
@@ -1067,7 +1243,7 @@
     $("#footer-disclaimer").textContent = D.meta.disclaimer;
     bind(p);
     hydratePhotos();
-    renderPills(); setTopbarH();
+    renderPills(); setTopbarH(); initChips();
     return y;
   }
   var lastHash = null;
@@ -1102,6 +1278,10 @@
     $$("[data-site-switch]").forEach(function (b) { b.addEventListener("click", openSiteSwitcher); });
     bindSiteGo(view);
     bindSigns();
+    $$("[data-cf]").forEach(function (b) { b.addEventListener("click", function () { CF = b.getAttribute("data-cf"); render(); }); });
+    $$("[data-tbtf]").forEach(function (b) { b.addEventListener("click", function () { TF = b.getAttribute("data-tbtf"); render(); }); });
+    $$("[data-cta]").forEach(function (b) { b.addEventListener("click", function () { runCta(b.getAttribute("data-cta")); }); });
+    $$("[data-density-set]").forEach(function (b) { b.addEventListener("click", function () { setDensity(b.getAttribute("data-density-set")); render(); toast("Density: " + getDensity()); }); });
     $$("[data-tbt-lang]").forEach(function (b) {
       b.addEventListener("click", function () { var v = b.getAttribute("data-tbt-lang"); tbtLang = tbtLang === v ? "" : v; render(); });
     });
@@ -1109,7 +1289,12 @@
 
     if (p.route === "home") {
       var hs = $("#home-search");
-      if (hs) hs.addEventListener("submit", function (e) { e.preventDefault(); var q = $("#q").value.trim(); if (q) location.hash = "#/search/" + encodeURIComponent(q); });
+      var qi = $("#q");
+      if (hs) { hs.addEventListener("submit", function (e) { e.preventDefault(); openSearch(qi.value.trim()); qi.value = ""; }); }
+      if (qi) {
+        qi.addEventListener("click", function () { openSearch(qi.value.trim()); qi.value = ""; });
+        qi.addEventListener("input", function () { var v = qi.value; qi.value = ""; openSearch(v); });
+      }
       var ok = $("#onboard-ok");
       if (ok) ok.addEventListener("click", function () { store.set("onboarded", true); render(); });
     }
@@ -1176,12 +1361,9 @@
       });
       $$("[data-nm-del]").forEach(function (b) {
         b.addEventListener("click", function () {
-          var i = +b.getAttribute("data-nm-del");
-          openModal('<h2>Delete this entry?</h2><p>This cannot be undone.</p><div class="btn-row"><button type="button" class="btn btn-danger" id="do-del">Delete</button><button type="button" class="btn" data-close>Cancel</button></div>', function () {
-            $("#do-del").addEventListener("click", function () {
-              var l = sget("nearmiss", []); l.splice(i, 1); sset("nearmiss", l); closeModal(); render(); toast("Entry deleted");
-            });
-          });
+          var i = +b.getAttribute("data-nm-del"), l = sget("nearmiss", []), item = l.splice(i, 1)[0];
+          sset("nearmiss", l); render();
+          showUndo("Near miss deleted", function () { var l2 = sget("nearmiss", []); l2.splice(Math.min(i, l2.length), 0, item); sset("nearmiss", l2); render(); toast("Near miss restored"); });
         });
       });
       var nc = $("#nm-copy");
@@ -1323,6 +1505,7 @@
   $("#theme-btn").addEventListener("click", cycleTheme);
   $("#side-theme").addEventListener("click", cycleTheme);
   applyTheme(getTheme());
+  applyDensity(getDensity());
   updateOnline();
   document.addEventListener("click", function (e) {
     var t = e.target && e.target.closest ? e.target.closest("[data-photo-pick],[data-photo-view]") : null;
@@ -1335,6 +1518,7 @@
     copyText: copyText, download: download, markBtn: markBtn, notFound: notFound, render: render, views: views, titles: TITLES,
     openModal: openModal, closeModal: closeModal, addDays: addDays,
     readiness: readiness, checkState: checkState, setChecked: setChecked, setFlag: setFlag, flagDialog: flagDialog, guideHtml: guideHtml, itemRef: itemRef,
+    showUndo: showUndo, sevTag: sevTag, sevClass: sevClass, ringSvg: ringSvg, chipsHtml: chipsHtml, emptyState: emptyState, quickDefect: quickDefect, quickNearMiss: quickNearMiss, openSearch: openSearch,
     buzz: buzz, shareText: shareText, actionText: actionText, signHtml: signHtml, signTake: signTake, signedHtml: signedHtml, bentoHtml: bentoHtml, homeCounts: homeCounts, openSheet: openSheet,
     photoToolsHtml: photoToolsHtml, photoClearSite: photoClearSite, photoClearAll: photoClearAll,
     getActions: getActions, saveActions: saveActions, addAction: addAction, role: ROLE,

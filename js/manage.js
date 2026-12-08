@@ -18,15 +18,22 @@ window.HSE_MANAGE = function (A, U) {
     });
   }
   function nameOf(s) { return String(s).replace(/[^A-Za-z0-9._-]+/g, "_"); }
-  function sevBadge(s) { return '<span class="badge ' + (s === "High" ? "danger" : s === "Medium" ? "warning" : "neutral") + '">' + esc(s || "Medium") + "</span>"; }
+  function sevBadge(s) { return A.sevTag(s); }
   function sites() { return A.getSites(); }
   function saveSites(list) { return A.store.set("sites", list); }
+
+  function hubSpark() {
+    var all = sget("kpi", {}), base = A.sget("kpibase", 1000000), m6 = U.monthsBack(6).reverse();
+    if (!m6.some(function (mm) { return all[mm]; })) { return ""; }
+    var a = series(m6, all, base, "ltifr", "LTIFR", "lti"), b = series(m6, all, base, "trir", "TRIR", "tri");
+    return '<div class="card"><div class="section-title" style="margin:0 0 8px"><h2>KPI trend</h2><a class="btn btn-sm" href="#/manage/kpi">Open KPIs</a></div><div class="grid">' + sparkSvg("LTIFR", a.labels, a.vals, a.tips) + sparkSvg("TRIR", b.labels, b.vals, b.tips) + "</div></div>";
+  }
 
   /* ---------- Hub ---------- */
   function hub() {
     var id = A.siteId(), s = U.siteStats(id), nContr = sget("contractors", []).length;
     return pageHead("Manage", "Registers, KPIs and management documents for " + A.siteName() + ".") +
-      A.bentoHtml() +
+      A.bentoHtml() + hubSpark() +
       '<div class="grid">' +
       U.hub("manage/kpi", "KPI calculators", "LTIFR, TRIR, severity rate, near-miss ratio and 6-month trends") +
       U.hub("manage/actions", "Action register", "Defects and findings with owners and due dates", s.overdue ? { text: s.overdue + " overdue", tone: "danger" } : s.open ? { text: s.open + " open", tone: "info" } : null) +
@@ -60,17 +67,70 @@ window.HSE_MANAGE = function (A, U) {
       U.stat(ratio, "Near misses per recordable injury") + "</div>" +
       '<p class="small muted" style="margin:8px 0 0">' + nm + " near miss" + (nm === 1 ? "" : "es") + " logged on this site in " + esc(U.monthLabel(m)) + ". Rates are per " + base.toLocaleString("en-US") + " hours worked.</p>";
   }
-  function barChart(title, labels, vals) {
-    var W = 320, H = 150, pl = 8, pb = 26, pt = 20, n = vals.length, bw = (W - 2 * pl) / n, max = 0.0001, g = "";
-    vals.forEach(function (v) { if (v != null && v > max) { max = v; } });
-    vals.forEach(function (v, i) {
-      var cx = pl + i * bw + bw / 2, h = v == null ? 0 : Math.max(2, (H - pb - pt) * v / max), y = H - pb - h;
-      if (v == null) { g += '<text x="' + cx + '" y="' + (H - pb - 4) + '" text-anchor="middle" class="ch-na">-</text>'; }
-      else { g += '<rect x="' + (cx - bw * 0.35) + '" y="' + y + '" width="' + bw * 0.7 + '" height="' + h + '" rx="3" class="ch-bar"/><text x="' + cx + '" y="' + (y - 4) + '" text-anchor="middle" class="ch-val">' + U.fmt(v) + "</text>"; }
-      g += '<text x="' + cx + '" y="' + (H - 8) + '" text-anchor="middle" class="ch-lab">' + esc(labels[i]) + "</text>";
+  function barChart(title, labels, vals, tips) {
+    var W = 320, H = 168, pl = 30, pr = 6, pb = 26, pt = 24, n = vals.length, bw = (W - pl - pr) / n, max = 0, g = "", any = false, ph = H - pb - pt;
+    vals.forEach(function (v) { if (v != null) { any = true; if (v > max) { max = v; } } });
+    if (max <= 0) { max = 1; }
+    [0, 0.5, 1].forEach(function (f) {
+      var y = H - pb - ph * f;
+      g += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y + '" y2="' + y + '" class="ch-grid"/><text x="' + (pl - 4) + '" y="' + (y + 3) + '" text-anchor="end" class="ch-gl">' + U.fmt(max * f, max >= 10 ? 0 : 1) + "</text>";
     });
-    var alt = title + ": " + labels.map(function (l, i) { return l + " " + (vals[i] == null ? "no data" : U.fmt(vals[i])); }).join(", ");
-    return '<figure class="chart"><figcaption>' + esc(title) + '</figcaption><svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(alt) + '">' + g + '<line x1="' + pl + '" x2="' + (W - pl) + '" y1="' + (H - pb) + '" y2="' + (H - pb) + '" class="ch-axis"/></svg></figure>';
+    vals.forEach(function (v, i) {
+      var x0 = pl + i * bw, cx = x0 + bw / 2, h = v == null ? 0 : v === 0 ? 2 : Math.max(2, ph * v / max), y = H - pb - h;
+      var tip = tips && tips[i] ? tips[i] : labels[i] + ": " + (v == null ? "no data" : U.fmt(v));
+      g += '<g class="ch-col" tabindex="0" role="img" data-tip="' + esc(tip) + '" aria-label="' + esc(tip) + '"><rect class="ch-hit" x="' + x0 + '" y="' + (pt - 12) + '" width="' + bw + '" height="' + (H - pt + 12) + '"/>' +
+        (v == null ? '<line class="ch-none" x1="' + (cx - bw * 0.3) + '" x2="' + (cx + bw * 0.3) + '" y1="' + (H - pb - 1) + '" y2="' + (H - pb - 1) + '"/><text x="' + cx + '" y="' + (H - pb - 7) + '" text-anchor="middle" class="ch-na">n/a</text>' :
+          '<rect class="ch-bar' + (v === 0 ? " ch-zero" : "") + '" x="' + (cx - bw * 0.35) + '" y="' + y + '" width="' + bw * 0.7 + '" height="' + h + '" rx="3"/><text x="' + cx + '" y="' + (y - 4) + '" text-anchor="middle" class="ch-val">' + U.fmt(v) + "</text>") +
+        '<text x="' + cx + '" y="' + (H - 9) + '" text-anchor="middle" class="ch-lab">' + esc(labels[i]) + "</text></g>";
+    });
+    if (!any) { g += '<text x="' + (W / 2) + '" y="' + (H / 2 - 6) + '" text-anchor="middle" class="ch-empty">No data yet</text>'; }
+    return '<figure class="chart"><figcaption>' + esc(title) + '</figcaption><svg viewBox="0 0 ' + W + " " + H + '" role="group" aria-label="' + esc(title + " by month") + '">' + g + '</svg><div class="chart-tip" role="status" hidden></div></figure>';
+  }
+  function sparkSvg(title, labels, vals, tips) {
+    var W = 240, H = 64, p = 10, n = vals.length, max = 0, pts = [], line = "", dots = "", seg = [];
+    vals.forEach(function (v) { if (v != null && v > max) { max = v; } });
+    if (max <= 0) { max = 1; }
+    vals.forEach(function (v, i) { pts.push(v == null ? null : [p + i * (W - 2 * p) / Math.max(1, n - 1), H - p - (H - 2 * p) * v / max]); });
+    function flush() { if (seg.length > 1) { line += '<polyline class="sp-line" points="' + seg.join(" ") + '"/>'; } seg = []; }
+    pts.forEach(function (q) { if (q) { seg.push(q[0].toFixed(1) + "," + q[1].toFixed(1)); } else { flush(); } });
+    flush();
+    pts.forEach(function (q, i) {
+      if (q) { dots += '<g class="sp-pt" tabindex="0" role="img" data-tip="' + esc(tips[i]) + '" aria-label="' + esc(tips[i]) + '"><circle class="ch-hit" cx="' + q[0] + '" cy="' + q[1] + '" r="14"/><circle class="sp-dot" cx="' + q[0] + '" cy="' + q[1] + '" r="4"/></g>'; }
+    });
+    var last = vals.length ? vals[vals.length - 1] : null;
+    return '<figure class="chart spark-fig"><figcaption>' + esc(title) + ' <span class="small muted">latest ' + (last == null ? "n/a" : U.fmt(last)) + '</span></figcaption><svg class="spark" viewBox="0 0 ' + W + " " + H + '" role="group" aria-label="' + esc(title + " six month trend") + '">' + line + dots + '</svg><div class="chart-tip" role="status" hidden></div></figure>';
+  }
+  function series(months, all, base, key, name, cnt) {
+    var labels = [], vals = [], tips = [];
+    months.forEach(function (mm) {
+      var d = all[mm], r = d ? U.rates(d, base) : null;
+      labels.push(U.monthLabel(mm).slice(0, 3));
+      vals.push(r ? r[key] : null);
+      tips.push(U.monthLabel(mm) + ": " + (r ? name + " " + U.fmt(r[key]) + " (" + (Number(d[cnt]) || 0) + " " + (cnt === "lti" ? "LTI" : cnt === "tri" ? "recordable" : "days lost") + " in " + Number(d.hrs).toLocaleString("en-US") + " h)" : "no hours entered"));
+    });
+    return { labels: labels, vals: vals, tips: tips };
+  }
+  function bindTips() {
+    $$(".chart").forEach(function (fig) {
+      var tip = $(".chart-tip", fig);
+      if (!tip) { return; }
+      function hide() { tip.hidden = true; $$(".on", fig).forEach(function (c) { c.classList.remove("on"); }); }
+      function show(el) {
+        $$(".on", fig).forEach(function (c) { c.classList.remove("on"); });
+        el.classList.add("on");
+        tip.textContent = el.getAttribute("data-tip"); tip.hidden = false;
+        var fr = fig.getBoundingClientRect(), er = el.getBoundingClientRect(), half = tip.offsetWidth / 2, x = er.left - fr.left + er.width / 2;
+        x = Math.max(half + 4, Math.min(fr.width - half - 4, x));
+        tip.style.left = x + "px"; tip.style.top = Math.max(0, er.top - fr.top - tip.offsetHeight - 6) + "px";
+      }
+      $$("[data-tip]", fig).forEach(function (el) {
+        el.addEventListener("pointerenter", function (e) { if (e.pointerType === "mouse") { show(el); } });
+        el.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse") { hide(); } });
+        el.addEventListener("click", function () { show(el); });
+        el.addEventListener("focus", function () { show(el); });
+        el.addEventListener("blur", hide);
+      });
+    });
   }
   function kpiView() {
     var m = kpiMonth(), id = A.siteId(), all = sget("kpi", {}), d = all[m] || {}, base = A.sget("kpibase", 1000000);
@@ -101,8 +161,10 @@ window.HSE_MANAGE = function (A, U) {
       '<div class="card"><h2>' + esc(U.monthLabel(m)) + '</h2><div id="kpi-preview" aria-live="polite">' + kpiPreview(d, base, m) + "</div>" + trend + "</div>" +
       '<div class="card"><h2>Year to date (' + esc(year) + ")</h2>" + (yr ? '<div class="stats">' + U.stat(U.fmt(yr.ltifr), "LTIFR") + U.stat(U.fmt(yr.trir), "TRIR") + U.stat(U.fmt(yr.sev), "Severity rate") + "</div>" +
         '<p class="small muted" style="margin:8px 0 0">' + ytd.hrs.toLocaleString("en-US") + " hours, " + ytd.lti + " LTI, " + ytd.tri + " recordable, " + ytd.lost + " days lost since January.</p>" : '<div class="empty">No hours entered for ' + esc(year) + " yet.</div>") + "</div>" +
-      '<div class="card"><h2>Six-month trend</h2>' + barChart("LTIFR", m6.map(U.monthLabel), rows.map(function (x) { return x.r ? x.r.ltifr : null; })) +
-      barChart("TRIR", m6.map(U.monthLabel), rows.map(function (x) { return x.r ? x.r.trir : null; })) +
+      '<div class="card"><h2>Six-month trend</h2><p class="small muted">Tap or hover a bar for the figures. n/a means no hours entered that month.</p>' + (function () {
+        var a = series(m6, all, base, "ltifr", "LTIFR", "lti"), b = series(m6, all, base, "trir", "TRIR", "tri");
+        return barChart("LTIFR", a.labels, a.vals, a.tips) + barChart("TRIR", b.labels, b.vals, b.tips);
+      })() +
       '<div class="table-wrap"><table class="nowrap"><thead><tr><th>Month</th><th>Hours</th><th>LTI</th><th>TRI</th><th>Days lost</th><th>LTIFR</th><th>TRIR</th><th>Sev.</th></tr></thead><tbody>' +
       rows.map(function (x) {
         return "<tr><td>" + esc(U.monthLabel(x.m)) + "</td>" + (x.d ? "<td>" + esc(x.d.hrs) + "</td><td>" + esc(x.d.lti) + "</td><td>" + esc(x.d.tri) + "</td><td>" + esc(x.d.lost) + "</td><td>" + (x.r ? U.fmt(x.r.ltifr) : "-") + "</td><td>" + (x.r ? U.fmt(x.r.trir) : "-") + "</td><td>" + (x.r ? U.fmt(x.r.sev) : "-") + "</td>" : '<td colspan="7" class="muted">No data</td>') + "</tr>";
@@ -144,7 +206,7 @@ window.HSE_MANAGE = function (A, U) {
           (s.id !== cur ? '<button type="button" class="btn btn-sm" data-site-go="' + esc(s.id) + '">Switch</button>' : "") +
           '<button type="button" class="btn btn-sm" data-site-rename="' + esc(s.id) + '">Rename</button>' +
           (s.id !== "main" ? '<button type="button" class="btn btn-sm btn-danger" data-site-del="' + esc(s.id) + '">Delete</button>' : "") + "</div>";
-      }).join("") + "</div>" + U.siteTable();
+      }).join("") + "</div>" + (sites().length === 1 ? A.emptyState("site", "Add your second site", "Running several projects? Each site keeps its own checklists, logs and registers.", ["Add a site", "focus:#site-name"]) : "") + U.siteTable();
   }
   function bindSites() {
     on("#site-form", "submit", function (e) {
@@ -222,7 +284,7 @@ window.HSE_MANAGE = function (A, U) {
           var r = (c.reviews || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; })[0], b = r ? band(r.avg) : null;
           return '<tr><td><a href="#/manage/contractors/' + esc(c.id) + '"><strong>' + esc(c.name) + '</strong></a><br><span class="small muted">' + esc(c.trade || "") + "</span></td><td>" + (r ? '<span class="badge ' + b[0] + '">' + U.fmt(r.avg, 1) + "</span>" : "-") + "</td>" +
             CRIT.map(function (k) { return "<td>" + (r ? esc(r.scores[k.k]) : "-") + "</td>"; }).join("") + "</tr>";
-        }).join("") + '</tbody></table></div><p class="small muted" style="margin:8px 0 0">Columns show the latest review scores out of 5. Tap a name for history.</p></div>' : '<div class="empty">No contractors yet. Add one above.</div>');
+        }).join("") + '</tbody></table></div><p class="small muted" style="margin:8px 0 0">Columns show the latest review scores out of 5. Tap a name for history.</p></div>' : A.emptyState("clip", "No contractors yet", "Score subcontractors on five criteria and keep a review history.", ["Add First Contractor", "focus:#ct-name"]));
   }
   function bindContractors(id) {
     var list = sget("contractors", []);
@@ -271,28 +333,35 @@ window.HSE_MANAGE = function (A, U) {
       return true;
     }).sort(function (a, b) { return (a.exp || "9999") < (b.exp || "9999") ? -1 : 1; });
   }
+  function tpiCard(all) {
+    var t = all.filter(function (d) { return d.cat === X.docCategories[0]; }), c = { valid: 0, soon: 0, expired: 0 }, n = t.length;
+    if (!n) { return A.emptyState("cert", "No TPI or equipment certificates yet", "Track third-party inspection, lifting gear and plant certificates so nothing lapses on site.", ["Add TPI Certificate", "focus:#dc-name"]); }
+    t.forEach(function (d) { c[U.docStatus(d).key]++; });
+    return '<div class="card"><div class="readiness">' + A.ringSvg([{ v: c.valid / n, cls: "rg-ok" }, { v: c.soon / n, cls: "rg-warn" }, { v: c.expired / n, cls: "rg-bad" }], c.valid + "/" + n, "TPI and lifting equipment: " + c.valid + " valid, " + c.soon + " expiring, " + c.expired + " expired", 96) +
+      '<div><h3 style="margin-bottom:6px">TPI &amp; Lifting / Equipment</h3><p style="margin:0;display:flex;flex-wrap:wrap;gap:6px"><span class="badge success">✔ ' + c.valid + ' valid</span><span class="badge warning">⚠ ' + c.soon + ' expiring</span><span class="badge danger">⛔ ' + c.expired + " expired</span></p></div></div></div>";
+  }
   function docsView() {
     var all = sget("docs", []), list = docsFiltered(), c = { expired: 0, soon: 0, valid: 0 };
     var tpiDue = 0, tpiAll = 0;
     all.forEach(function (d) { c[U.docStatus(d).key]++; if (d.cat === X.docCategories[0]) { tpiAll++; if (U.docStatus(d).key !== "valid") { tpiDue++; } } });
     return U.back("#/manage", "Manage") + pageHead("Document and expiry tracker", "Certificates, medicals, permits and more for " + A.siteName() + ".") +
       '<div class="stats">' + U.stat(c.expired, "Expired", c.expired ? "danger" : "") + U.stat(c.soon, "Due in 30 days", c.soon ? "warning" : "") + U.stat(c.valid, "Valid") +
-      U.stat(tpiDue + " / " + tpiAll, "TPI & lifting: due or expired / total", tpiDue ? "warning" : "") + "</div>" +
+      U.stat(tpiDue + " / " + tpiAll, "TPI & lifting: due or expired / total", tpiDue ? "warning" : "") + "</div>" + tpiCard(all) +
       '<details class="acc no-print"' + (all.length ? "" : " open") + '><summary><span class="acc-title">Add a document</span></summary><div class="acc-body"><form id="doc-form" novalidate>' +
       '<div class="field"><label for="dc-name">Document</label><input id="dc-name" type="text" maxlength="100" placeholder="e.g. Mobile crane annual certificate" autocomplete="off" list="dc-presets"><datalist id="dc-presets">' + X.tpiPresets.map(function (p) { return '<option value="' + esc(p) + '">'; }).join("") + '</datalist></div>' +
       '<div class="field-row"><div class="field"><label for="dc-cat">Category</label><select id="dc-cat">' + X.docCategories.map(function (k) { return "<option>" + esc(k) + "</option>"; }).join("") + "</select></div>" +
       '<div class="field"><label for="dc-exp">Expiry date</label><input id="dc-exp" type="date"></div></div>' +
       '<div class="field"><label for="dc-holder">Holder / equipment</label><input id="dc-holder" type="text" maxlength="100" placeholder="Person, company or plant number" autocomplete="off"></div>' +
       '<button type="submit" class="btn btn-primary">Add document</button></form></div></details>' +
-      '<div class="no-print">' + U.chips([["all", "All"], ["expired", "Expired"], ["soon", "Due in 30 days"], ["valid", "Valid"]], DS.status, "data-dstatus", "Status filter") +
+      '<div class="no-print">' + A.chipsHtml([["all", "All"], ["expired", "Expired"], ["soon", "Expiring"], ["valid", "Valid"]], DS.status, "data-dstatus", "Status filter") +
       '<div class="field-row"><div class="field"><label for="dc-fcat">Category</label><select id="dc-fcat"><option value="all">All categories</option>' + X.docCategories.map(function (k) { return "<option" + (DS.cat === k ? " selected" : "") + ">" + esc(k) + "</option>"; }).join("") + "</select></div>" +
       '<div class="field"><label for="dc-q">Search</label><input id="dc-q" type="search" value="' + esc(DS.q) + '" autocomplete="off"></div></div></div>' +
       (list.length ? list.map(function (d) {
         var s = U.docStatus(d);
-        return '<div class="card"><div class="act-head"><strong>' + esc(d.name) + '</strong><span class="badge ' + s.cls + '">' + esc(s.label) + '</span></div><p class="small muted" style="margin:4px 0 8px">' + esc(d.cat) + (d.holder ? " &middot; " + esc(d.holder) : "") + " &middot; Expires " + esc(d.exp || "not set") + '</p><div class="btn-row no-print">' +
+        return '<div class="card sev-card sev-' + s.key + '"><div class="act-head"><strong>' + esc(d.name) + '</strong><span class="badge ' + s.cls + '">' + esc(s.label) + '</span></div><p class="small muted" style="margin:4px 0 8px">' + esc(d.cat) + (d.holder ? " &middot; " + esc(d.holder) : "") + " &middot; Expires " + esc(d.exp || "not set") + '</p><div class="btn-row no-print">' +
           '<button type="button" class="btn btn-sm btn-primary" data-doc-renew="' + esc(d.id) + '">Renew</button>' + (d.exp ? '<button type="button" class="btn btn-sm" data-doc-ics="' + esc(d.id) + '">Calendar reminder</button>' : "") +
           '<button type="button" class="btn btn-sm btn-ghost" data-doc-del="' + esc(d.id) + '" aria-label="Delete ' + esc(d.name) + '">Delete</button></div></div>';
-      }).join("") : '<div class="empty">' + (all.length ? "No documents match these filters." : "No documents yet. Add the first one above.") + "</div>") +
+      }).join("") : (all.length ? A.emptyState("cert", "Nothing here", "No documents match these filters.", null) : "")) +
       '<div class="btn-row no-print"><button type="button" class="btn" id="doc-ics-all">Download all reminders (.ics)</button><button type="button" class="btn" data-print>Print list</button></div>' +
       '<p class="small muted">Reminders are calendar events with alerts 14 and 7 days before expiry, created when you open the downloaded file in your calendar app. This app does not send push notifications.</p>';
   }
@@ -344,9 +413,9 @@ window.HSE_MANAGE = function (A, U) {
     });
     $$("[data-doc-del]").forEach(function (b) {
       b.addEventListener("click", function () {
-        confirmDlg("Delete this document?", "It is removed from the tracker.", "Delete", function () {
-          var id = b.getAttribute("data-doc-del"); sset("docs", sget("docs", []).filter(function (x) { return x.id !== id; })); A.render();
-        });
+        var id = b.getAttribute("data-doc-del"), l = sget("docs", []), i = l.map(function (x) { return x.id; }).indexOf(id), item = l.splice(i, 1)[0];
+        sset("docs", l); A.render();
+        A.showUndo("Document deleted", function () { var l2 = sget("docs", []); l2.splice(Math.min(i, l2.length), 0, item); sset("docs", l2); A.render(); toast("Document restored"); });
       });
     });
     $$("[data-doc-ics]").forEach(function (b) {
@@ -367,23 +436,23 @@ window.HSE_MANAGE = function (A, U) {
     var list = A.getActions(), t = today(), open = list.filter(function (a) { return a.status !== "Closed"; });
     var overdue = open.filter(function (a) { return a.due && a.due < t; }), ot = U.onTimePct(list);
     var shown = list.filter(function (a) {
-      return AS.f === "all" ? true : AS.f === "closed" ? a.status === "Closed" : AS.f === "overdue" ? (a.status !== "Closed" && a.due && a.due < t) : a.status !== "Closed";
+      return AS.f === "all" ? true : AS.f === "critical" ? (a.status !== "Closed" && a.sev === "Critical") : AS.f === "closed" ? a.status === "Closed" : AS.f === "overdue" ? (a.status !== "Closed" && a.due && a.due < t) : a.status !== "Closed";
     }).sort(function (a, b) { return (a.due || "9999") < (b.due || "9999") ? -1 : 1; });
     return U.back("#/manage", "Manage") + pageHead("Corrective action register", "Defects, audit findings and agreed actions for " + A.siteName() + ".") +
       '<div class="stats">' + U.stat(open.length, "Open") + U.stat(overdue.length, "Overdue", overdue.length ? "danger" : "") + U.stat(list.length - open.length, "Closed") + U.stat(ot == null ? "-" : ot + "%", "Closed on time") + "</div>" +
       '<details class="acc no-print"' + (list.length ? "" : " open") + '><summary><span class="acc-title">Add an action</span></summary><div class="acc-body"><form id="act-form" novalidate>' +
       '<div class="field"><label for="ac-t">Action or finding</label><textarea id="ac-t" required></textarea></div>' +
-      '<div class="field-row"><div class="field"><label for="ac-s">Severity</label><select id="ac-s"><option>Low</option><option selected>Medium</option><option>High</option></select></div><div class="field"><label for="ac-d">Due date</label><input id="ac-d" type="date" value="' + A.addDays(t, 7) + '"></div></div>' +
+      '<div class="field-row"><div class="field"><label for="ac-s">Severity</label><select id="ac-s"><option>Low</option><option selected>Medium</option><option>High</option><option>Critical</option></select></div><div class="field"><label for="ac-d">Due date</label><input id="ac-d" type="date" value="' + A.addDays(t, 7) + '"></div></div>' +
       '<div class="field-row"><div class="field"><label for="ac-o">Owner</label><input id="ac-o" type="text" autocomplete="off"></div><div class="field"><label for="ac-src">Source</label><input id="ac-src" type="text" placeholder="e.g. Weekly inspection" autocomplete="off"></div></div>' +
       '<button type="submit" class="btn btn-primary">Add action</button></form></div></details>' +
-      U.chips([["open", "Open"], ["overdue", "Overdue"], ["closed", "Closed"], ["all", "All"]], AS.f, "data-afilter", "Action filter") +
+      A.chipsHtml([["all", "All"], ["critical", "Critical"], ["open", "Open"], ["overdue", "Overdue"], ["closed", "Closed"]], AS.f, "data-afilter", "Action filter") +
       (shown.length ? shown.map(function (a) {
         var od = a.status !== "Closed" && a.due && a.due < t;
-        return '<div class="card"><div class="act-head"><strong>' + esc(a.title) + "</strong><span>" + sevBadge(a.sev) + (od ? ' <span class="badge danger">⛔ Overdue</span>' : "") + (a.status === "Closed" ? ' <span class="badge success">✔ Closed</span>' : "") + '</span></div><p class="small muted" style="margin:4px 0 8px">' +
+        return '<div class="card sev-card ' + (a.status === "Closed" ? "sev-valid" : A.sevClass(a.sev)) + '"><div class="act-head"><strong>' + esc(a.title) + "</strong><span>" + sevBadge(a.sev) + (od ? ' <span class="badge sev-expired"><span class="si" aria-hidden="true">⛔</span>Overdue</span>' : "") + (a.status === "Closed" ? ' <span class="badge sev-valid"><span class="si" aria-hidden="true">✔</span>Closed</span>' : "") + '</span></div><p class="small muted" style="margin:4px 0 8px">' +
           (a.src ? "Source: " + esc(a.src) + " &middot; " : "") + "Owner: " + esc(a.owner || "not assigned") + " &middot; Due: " + esc(a.due || "not set") + " &middot; Opened: " + esc(a.opened) + (a.closed ? " &middot; Closed: " + esc(a.closed) : "") + (a.note ? "<br>" + esc(a.note) : "") + '</p>' +
           '<div class="btn-row no-print"><label class="visually-hidden" for="st-' + esc(a.id) + '">Status</label><select id="st-' + esc(a.id) + '" data-act-status="' + esc(a.id) + '">' + ["Open", "In progress", "Closed"].map(function (s) { return "<option" + (a.status === s ? " selected" : "") + ">" + s + "</option>"; }).join("") + "</select>" +
           '<button type="button" class="btn btn-sm btn-primary" data-act-share="' + esc(a.id) + '">Share</button><button type="button" class="btn btn-sm" data-act-edit="' + esc(a.id) + '">Edit</button><button type="button" class="btn btn-sm btn-ghost" data-act-del="' + esc(a.id) + '">Delete</button></div>' + A.photoToolsHtml(a.ref || (A.siteId() + "|act|" + a.id + "#0"), true) + "</div>";
-      }).join("") : '<div class="empty">Nothing here.' + (list.length ? "" : " Defects logged from checklists land here automatically.") + "</div>") +
+      }).join("") : (list.length ? A.emptyState("flag", "Nothing here", "No actions match this filter.", null) : A.emptyState("flag", "No actions yet", "Defects you log from checklists land here automatically, or add one now.", ["Log First Defect", "defect"]))) +
       '<div class="btn-row no-print"><button type="button" class="btn" data-print>Print register</button></div>';
   }
   function bindActions() {
@@ -410,15 +479,15 @@ window.HSE_MANAGE = function (A, U) {
     });
     $$("[data-act-del]").forEach(function (b) {
       b.addEventListener("click", function () {
-        confirmDlg("Delete this action?", "It is removed from the register.", "Delete", function () {
-          var id = b.getAttribute("data-act-del"); A.saveActions(A.getActions().filter(function (x) { return x.id !== id; })); A.render();
-        });
+        var id = b.getAttribute("data-act-del"), l = A.getActions(), i = l.map(function (x) { return x.id; }).indexOf(id), item = l.splice(i, 1)[0];
+        A.saveActions(l); A.render();
+        A.showUndo("Action deleted", function () { var l2 = A.getActions(); l2.splice(Math.min(i, l2.length), 0, item); A.saveActions(l2); A.render(); toast("Action restored"); });
       });
     });
     $$("[data-act-edit]").forEach(function (b) {
       b.addEventListener("click", function () {
         var l = A.getActions(), a = l.filter(function (x) { return x.id === b.getAttribute("data-act-edit"); })[0];
-        A.openModal('<h2>Edit action</h2><form id="ae-form"><div class="field"><label for="ae-t">Action</label><textarea id="ae-t" required>' + esc(a.title) + '</textarea></div><div class="field-row"><div class="field"><label for="ae-s">Severity</label><select id="ae-s">' + ["Low", "Medium", "High"].map(function (s) { return "<option" + (a.sev === s ? " selected" : "") + ">" + s + "</option>"; }).join("") +
+        A.openModal('<h2>Edit action</h2><form id="ae-form"><div class="field"><label for="ae-t">Action</label><textarea id="ae-t" required>' + esc(a.title) + '</textarea></div><div class="field-row"><div class="field"><label for="ae-s">Severity</label><select id="ae-s">' + ["Low", "Medium", "High", "Critical"].map(function (s) { return "<option" + (a.sev === s ? " selected" : "") + ">" + s + "</option>"; }).join("") +
           '</select></div><div class="field"><label for="ae-d">Due date</label><input id="ae-d" type="date" value="' + esc(a.due || "") + '"></div></div><div class="field"><label for="ae-o">Owner</label><input id="ae-o" type="text" value="' + esc(a.owner || "") + '"></div><div class="field"><label for="ae-n">Notes</label><textarea id="ae-n">' + esc(a.note || "") + '</textarea></div><div class="btn-row"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn" data-close>Cancel</button></div></form>', function () {
           $("#ae-form").addEventListener("submit", function (e) {
             e.preventDefault();
@@ -669,6 +738,7 @@ window.HSE_MANAGE = function (A, U) {
   };
   A.bind("manage", function (pr) {
     var p = (pr.param || "").split("/");
+    bindTips();
     switch (p[0]) {
       case "kpi": bindKpi(); break;
       case "sites": bindSites(); break;

@@ -41,6 +41,7 @@
     /* Apply saved theme before first paint to avoid a flash. */
     (function () {
       try {
+        if (localStorage.getItem("hse.density") === "compact") { document.documentElement.setAttribute("data-density", "compact"); }
         var t = localStorage.getItem("hse.theme") || "system";
         document.documentElement.setAttribute("data-theme", t);
         var dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -117,7 +118,7 @@
   <button type="button" class="fab no-print" id="fab" aria-label="Quick log: defect, near miss, stop-work, emergency numbers" aria-haspopup="dialog">+</button>
 
   <div id="modal-root"></div>
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div class="toast-stack" id="toast-stack"><div id="toast" class="toast" role="status" aria-live="polite" hidden></div></div>
 
   <noscript>
     <div class="banner banner-warn">This guide needs JavaScript. Emergency numbers: Police 999, Ambulance 998, Civil Defense 997.</div>

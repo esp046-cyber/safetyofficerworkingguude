@@ -84,3 +84,17 @@ This is a field aid and does not replace official codes, authority approvals, yo
 - Service worker cache is `v2026.3.0`.
 
 Notes: the signature pad is a convenience record, not a legally verified e-signature. Vibration is not available on iOS Safari. The WhatsApp fallback needs a connection.
+
+## v2026.4.0 - Visual Craft & Ergonomics Polish
+
+- **Clearance:** `scroll-padding`/`scroll-margin` and bottom padding keep checklist photo/defect buttons, forms and registers clear of the sticky bar, bottom nav and + button (no manual-scroll workaround needed).
+- **Sheets:** Site, Role and Quick-Log sheets have a drag handle, swipe-down dismiss, backdrop blur, body scroll lock, Escape and an ARIA dialog focus trap.
+- **Type and density:** fluid `clamp()` typography; Comfortable/Compact toggle in Settings (default Comfortable).
+- **Charts:** SVG progress rings (Home daily completion, TPI valid/expiring/expired); Manage KPI charts have tap/hover tooltips, gridlines and zero-state labels in Light/Dark/Sunlight.
+- **Filters and search:** snap-scrolling chips with edge fades on Actions, Expiry Tracker, Checklists and Toolbox Talks; unified Home search overlay across guides, glossary, checklists, TBTs and the Action Register with highlighted snippets.
+- **Severity language:** Critical/High/Medium/Low, Stop-Work and Expired/Expiring/Valid share one style: tint + 3px inline-start border (RTL-safe) + icon + label, AA contrast in all themes.
+- **Undo:** 5-second Undo toasts for deleting a defect, action, near-miss or photo, and for resetting a checklist.
+- **Empty states and polish:** SVG empty states with one-tap CTAs; press-scale and transitions, fully disabled under `prefers-reduced-motion`.
+- Service worker cache: `v2026.4.0`.
+
+Notes: swipe/blur/view-transition behaviour depends on browser support; vibration is unsupported on iOS; the signature pad is not a legal e-signature.
